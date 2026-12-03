@@ -3,12 +3,13 @@ import { mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import * as vscode from "vscode";
 import { DEFAULT_PORT, LOOPBACK, PiError, PortInUse, validToken } from "#/common";
+import { AGENTS_HOSTS_KEY } from "#/connection/agents-window";
 import { directEndpoint, FORWARDING_SETTING, type EditorEndpoint } from "#/connection/forwarding";
 import { ENABLED_KEY, HOSTS_KEY, matches, PI_HOST_NAME, SYNC_KEY, type Host } from "#/connection/registration";
 import { HostLifecycle } from "#/host/lifecycle";
 import { findNode, Runtime, selectAgentDirectory, type RunningHost } from "#/host/runtime";
 import { AHP_VERSION, PI_VERSION } from "#/host/versions";
-import { confirmSessionDeletion } from "#/vscode/connection-ui";
+import { confirmSessionDeletion, setupAgentsWindow } from "#/vscode/connection-ui";
 import {
   askForwardedPort,
   askPort,
@@ -99,12 +100,14 @@ class PiExtension {
       command("update", () => this.connect("update")),
       command("listenerPort", () => this.changePort()),
       command("forwarding", () => this.changeForwarding()),
+      command("agentsWindow", () => this.agentsWindow()),
       command("deleteSession", () => confirmSessionDeletion(this.connectionUI())),
       command("diagnostics", () => this.diagnostics()),
       command("remove", () => this.remove()),
       vscode.workspace.onDidChangeWorkspaceFolders(() => this.onWorkspaceChange()),
       vscode.workspace.onDidChangeConfiguration((event) => {
-        if (WATCHED_SETTINGS.some((key) => event.affectsConfiguration(key))) this.onSettingsChange();
+        if (WATCHED_SETTINGS.some((key) => event.affectsConfiguration(key)))
+          this.onSettingsChange(event.affectsConfiguration(SYNC_KEY));
       }),
     );
     if (!vscode.workspace.workspaceFolders?.length || !vscode.workspace.isTrusted) return;
@@ -173,13 +176,19 @@ class PiExtension {
     }
   }
 
-  private onSettingsChange() {
+  private onSettingsChange(syncChanged: boolean) {
     const connection = this.connection;
-    if (!connection) return;
+    if (!connection && (!syncChanged || !this.saved.agentsAddress)) return;
     try {
-      this.assertRegistration(connection.registration);
+      if (syncChanged && this.saved.agentsAddress && !hostListExcludedFromSync(AGENTS_HOSTS_KEY)) {
+        void vscode.window.showWarningMessage(
+          "Settings Sync may now copy your Agents token. Exclude the Agents host list again or remove Pi from Agents.",
+        );
+      }
+      if (connection) this.assertRegistration(connection.registration);
     } catch (error) {
-      this.invalidate(connection.scope, error);
+      if (connection) this.invalidate(connection.scope, error);
+      else this.report(error);
     }
   }
 
@@ -375,6 +384,11 @@ class PiExtension {
       this.output.appendLine(
         `Pi ready in ${this.environmentLabel}: ${folder.uri.fsPath}\nListener: ${LOOPBACK}:${port}; editor: ${endpoint.address} (${endpoint.method}); ${host.health.modelCount} model(s).`,
       );
+      if (this.saved.agentsAddress && this.saved.agentsAddress !== endpoint.address) {
+        void vscode.window.showWarningMessage(
+          "Pi's address changed. If you use Agents, remove the old host there and run Pi: Set up Agents Window again.",
+        );
+      }
       if (mode !== "restore" || host.health.modelCount === 0) this.showReady(host.health.modelCount);
     } finally {
       if (!committed && this.connection?.scope !== scope) await this.disconnect(scope);
@@ -420,9 +434,11 @@ class PiExtension {
         vscode.window.showInformationMessage(
           "Pi registered. Select pi [pi-vscode-agent] in Chat's agent/session picker.",
           "Open Chat",
+          "Set up Agents Window",
         ),
         {
           "Open Chat": open,
+          "Set up Agents Window": () => vscode.commands.executeCommand("piAgent.agentsWindow"),
         },
       );
     }
@@ -434,6 +450,7 @@ class PiExtension {
     const { folder, host, scope, registration } = current;
     return {
       folder,
+      registration,
       listener: {
         port: host.port,
         token: registration.connectionToken,
@@ -446,6 +463,15 @@ class PiExtension {
         this.assertRegistration(registration);
       },
     };
+  }
+
+  private async agentsWindow() {
+    checkChat();
+    if (!this.connection) await this.connect("setup");
+    if (this.connection)
+      await setupAgentsWindow(this.connectionUI(), this.saved.agentsAddress, (address) =>
+        this.save({ agentsAddress: address }),
+      );
   }
 
   private async login() {
@@ -506,6 +532,9 @@ class PiExtension {
         current
           ? `Project: ${current.folder.uri.fsPath}\nListener: ${LOOPBACK}:${current.host.port}. Chat host: ${current.registration.address} (${current.endpoint.method}).`
           : "No active managed Chat registration.",
+        this.saved.agentsAddress
+          ? `Last address copied for Agents: ${this.saved.agentsAddress}. Verify the entry in the Agents window.`
+          : "To use this host in Agents, run Pi: Set up Agents Window.",
         "Pi checks the workspace listener, not the forwarded port. If Pi is missing in Chat, check the Ports view and restart Pi. Run pwd in a read-only session before editing files.",
       ].join("\n"),
     );
@@ -519,7 +548,7 @@ class PiExtension {
       {
         modal: true,
         detail:
-          "This removes the Chat entry unless you edited it. Your Pi login and sessions stay. Settings Sync exclusions are unchanged.",
+          "This removes the Chat entry unless you edited it. Remove any Agents entry in the Agents window. Your Pi login and sessions stay. Settings Sync exclusions are unchanged.",
       },
       "Disconnect",
       "Disconnect and Uninstall Runtime",

@@ -1,11 +1,12 @@
 import * as vscode from "vscode";
-import { isRecord, PiError, validPort } from "#/common";
+import { isRecord, parseLoopback, PiError, validPort } from "#/common";
 
 export interface Preferences {
   folder?: string;
   listenerPort?: number;
   manualEditorPort?: number;
   editorPort?: number; // Older versions: prefill only, not a manual override.
+  agentsAddress?: string;
   active?: boolean;
   consent?: boolean;
 }
@@ -17,6 +18,7 @@ export function readPreferences(value: unknown): Preferences {
     listenerPort: validPort(value.listenerPort) ? value.listenerPort : undefined,
     editorPort: validPort(value.editorPort) ? value.editorPort : undefined,
     manualEditorPort: validPort(value.manualEditorPort) ? value.manualEditorPort : undefined,
+    agentsAddress: typeof value.agentsAddress === "string" ? parseLoopback(value.agentsAddress)?.address : undefined,
     active: value.active === true,
     consent: value.consent === true,
   };

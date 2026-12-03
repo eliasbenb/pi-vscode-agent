@@ -1,0 +1,243 @@
+const assert = require("node:assert/strict");
+const { mkdtemp, rm } = require("node:fs/promises");
+const Module = require("node:module");
+const os = require("node:os");
+const path = require("node:path");
+const { test } = require("node:test");
+const { pathToFileURL } = require("node:url");
+const runtime = require("#/host/runtime");
+const ahp = require("#/ahp/client");
+const { HOSTS_KEY, ENABLED_KEY, SYNC_KEY } = require("#/connection/registration");
+const { AGENTS_HOSTS_KEY } = require("#/connection/agents-window");
+
+test("Agents reuses the running host after a cancelled port change", async (t) => {
+  const storage = await mkdtemp(path.join(os.tmpdir(), "pi-extension-test-"));
+  t.after(() => rm(storage, { recursive: true, force: true }));
+  const uri = { scheme: "file", fsPath: storage, toString: () => pathToFileURL(storage).href };
+  const fakeFolder = { name: "Project", uri };
+  const unrelated = { name: "User host", address: "example.test:15100" };
+  const settings = new Map([[HOSTS_KEY, [unrelated]]]);
+  const commands = new Map();
+  const stores = new Map();
+  const secrets = new Map();
+  const launched = [];
+  const errors = [];
+  let stopped = 0;
+  let openedAgents = 0;
+  let cancelInstall = false;
+  let portPrompts = 0;
+  let clipboard = "";
+  const disposable = { dispose() {} };
+  const defaults = new Map([
+    [HOSTS_KEY, []],
+    [ENABLED_KEY, true],
+    [SYNC_KEY, []],
+  ]);
+  const vscode = {
+    ConfigurationTarget: { Global: 1 },
+    CancellationTokenSource: class {
+      token = {};
+      cancel() {}
+      dispose() {}
+    },
+    UIKind: { Desktop: 1 },
+    Uri: { parse: (value) => ({ toString: () => value }) },
+    ProgressLocation: { Notification: 1 },
+    env: {
+      uiKind: 1,
+      clipboard: {
+        async writeText(text) {
+          clipboard = text;
+        },
+        async readText() {
+          return clipboard;
+        },
+      },
+    },
+    workspace: {
+      isTrusted: true,
+      workspaceFolders: [fakeFolder],
+      onDidChangeWorkspaceFolders: () => disposable,
+      onDidChangeConfiguration: () => disposable,
+      getConfiguration: () => ({
+        inspect: (key) => ({
+          defaultValue: defaults.get(key),
+          globalValue: settings.get(key),
+          globalLocalValue: settings.get(key),
+        }),
+        get: (key) => settings.get(key) ?? defaults.get(key),
+        async update(key, value, target) {
+          assert.equal(target, 1);
+          settings.set(key, value);
+        },
+      }),
+    },
+    window: {
+      createOutputChannel: () => ({ ...disposable, appendLine() {}, show() {} }),
+      showInputBox: async () => {
+        portPrompts++;
+        return "31416";
+      },
+      showQuickPick: async () => undefined,
+      showInformationMessage: async (_message, options, firstAction) => (options?.modal ? firstAction : undefined),
+      showWarningMessage: async (_message, options, firstAction) => (options?.modal ? firstAction : undefined),
+      showErrorMessage: async (message) => {
+        errors.push(message);
+      },
+      withProgress: async (_options, run) =>
+        run({}, { onCancellationRequested: () => disposable, isCancellationRequested: cancelInstall }),
+    },
+    commands: {
+      registerCommand(id, run) {
+        commands.set(id, run);
+        return disposable;
+      },
+      executeCommand: async (id) => {
+        assert.equal(id, "workbench.action.openAgentsWindow");
+        openedAgents++;
+      },
+    },
+  };
+  t.mock.method(runtime, "findNode", async () => ({ node: process.execPath, version: process.version }));
+  t.mock.method(runtime.Runtime.prototype, "installed", async () => true);
+  t.mock.method(runtime.Runtime.prototype, "acquire", async () => async () => {});
+  const install = t.mock.method(runtime.Runtime.prototype, "install", async (_node, signal) => signal.throwIfAborted());
+  t.mock.method(ahp, "probe", async () => ({ defaultDirectory: uri.toString(), modelCount: 1 }));
+  const startHost = t.mock.method(runtime, "startHost", async ({ port }) => {
+    const exit = Promise.withResolvers();
+    launched.push(port);
+    return {
+      port,
+      health: { defaultDirectory: uri.toString(), modelCount: 1 },
+      exit: exit.promise,
+      stop: async () => {
+        stopped++;
+        exit.resolve({ code: 0, signal: null });
+      },
+    };
+  });
+  const load = Module._load;
+  const hook = t.mock.method(Module, "_load", function (id, ...args) {
+    return id === "vscode" ? vscode : Reflect.apply(load, this, [id, ...args]);
+  });
+  const extension = require("#/extension");
+  hook.mock.restore();
+  const context = {
+    subscriptions: [],
+    globalStorageUri: uri,
+    workspaceState: {
+      get: (key) => stores.get(key),
+      async update(key, value) {
+        stores.set(key, value);
+      },
+    },
+    secrets: {
+      async get(key) {
+        return secrets.get(key);
+      },
+      async store(key, value) {
+        secrets.set(key, value);
+      },
+      async delete(key) {
+        secrets.delete(key);
+      },
+    },
+  };
+  extension.activate(context);
+  t.after(() => extension.deactivate());
+  await commands.get("piAgent.setup")();
+  await commands.get("piAgent.setup")();
+  assert.deepEqual(launched, [31415]);
+  const [other, chatHost] = settings.get(HOSTS_KEY);
+  assert.deepEqual(other, unrelated);
+  assert(chatHost.connectionToken);
+
+  cancelInstall = true;
+  await commands.get("piAgent.update")();
+  cancelInstall = false;
+  assert.equal(install.mock.callCount(), 1);
+  assert.equal(stopped, 0);
+  assert.deepEqual(settings.get(HOSTS_KEY), [unrelated, chatHost]);
+
+  // Cancel folder selection after entering a new port.
+  vscode.workspace.workspaceFolders.push({ name: "Other", uri: { ...uri, toString: () => "file:///other" } });
+  await commands.get("piAgent.listenerPort")();
+  assert.equal(stores.get("pi.connection").listenerPort, 31415);
+  assert.equal(stopped, 0);
+
+  await commands.get("piAgent.agentsWindow")();
+  assert.equal(openedAgents, 1);
+  assert.deepEqual(launched, [31415]);
+  const url = new URL(clipboard);
+  assert.equal(url.host, chatHost.address);
+  assert.equal(url.searchParams.get("tkn"), chatHost.connectionToken);
+  assert.deepEqual(settings.get(SYNC_KEY), [HOSTS_KEY, AGENTS_HOSTS_KEY]);
+  assert.equal(settings.has(AGENTS_HOSTS_KEY), false);
+
+  // Leave an Agents confirmation open while the extension host shuts down.
+  const modal = Promise.withResolvers();
+  const started = Promise.withResolvers();
+  t.mock.method(vscode.window, "showInformationMessage", async () => {
+    started.resolve();
+    return modal.promise;
+  });
+  const handoff = commands.get("piAgent.agentsWindow")();
+  await started.promise;
+  await extension.deactivate();
+  assert.equal(stopped, 1);
+  assert.deepEqual(settings.get(HOSTS_KEY), [unrelated]);
+  clipboard = "user clipboard contents";
+  modal.resolve("Copy URL and Open Agents");
+  await handoff;
+  assert.equal(openedAgents, 1);
+  assert.equal(clipboard, "user clipboard contents");
+  assert.deepEqual(errors, []);
+
+  // A saved listener port survives an update. A missing forward must not prompt during restore.
+  stores.set("pi.connection", { ...stores.get("pi.connection"), listenerPort: 31546 });
+  vscode.env.remoteName = "wsl";
+  vscode.env.asExternalUri = async () => vscode.Uri.parse("http://0.0.0.0:31546/");
+  extension.activate(context);
+  await commands.get("piAgent.diagnostics")();
+  assert.deepEqual(launched, [31415, 31546]);
+  assert.equal(portPrompts, 1);
+  assert.equal(stopped, 2);
+  assert.match(errors.at(-1), /couldn't restore a private forward/);
+  assert.deepEqual(settings.get(HOSTS_KEY), [unrelated]);
+
+  await t.test("Remote SSH starts Pi in the remote folder and shares its private forward", async () => {
+    await extension.deactivate();
+    const previousErrors = errors.length;
+    stores.delete("pi.connection");
+    vscode.env.remoteName = "ssh-remote";
+    const remoteProject = "/home/test/project";
+    const remoteUri = `vscode-remote://ssh-remote+fixture${remoteProject}`;
+    vscode.workspace.workspaceFolders = [
+      { name: "SSH project", uri: { scheme: "vscode-remote", fsPath: remoteProject, toString: () => remoteUri } },
+    ];
+    const forwarded = [];
+    vscode.env.asExternalUri = async (uri) => {
+      forwarded.push(uri.toString());
+      return vscode.Uri.parse("http://localhost:32415/");
+    };
+    extension.activate(context);
+    await commands.get("piAgent.setup")();
+    assert.deepEqual(errors.slice(previousErrors), []);
+    assert.equal(startHost.mock.calls.at(-1).arguments[0].cwd, remoteProject);
+    assert.equal(launched.at(-1), 31415);
+    assert.deepEqual(forwarded, ["http://0.0.0.0:31415/"]);
+    assert.equal(stores.get("pi.connection").folder, remoteUri);
+    const [other, sshChatHost] = settings.get(HOSTS_KEY);
+    assert.deepEqual(other, unrelated);
+    assert.equal(sshChatHost.address, "localhost:32415");
+
+    const launches = launched.length;
+    await commands.get("piAgent.agentsWindow")();
+    assert.equal(openedAgents, 2);
+    const sshUrl = new URL(clipboard);
+    assert.equal(sshUrl.host, sshChatHost.address);
+    assert.equal(sshUrl.searchParams.get("tkn"), sshChatHost.connectionToken);
+    assert.equal(launched.length, launches);
+    assert.equal(settings.has(AGENTS_HOSTS_KEY), false);
+  });
+});
