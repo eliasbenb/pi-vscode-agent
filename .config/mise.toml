@@ -1,0 +1,32 @@
+[bootstrap.mise_shell_activate]
+bashrc = "activate"
+
+[settings]
+lockfile = true
+minimum_release_age = "3d"
+npm.package_manager = "pnpm"
+
+[tools]
+"aqua:pnpm/pnpm" = "12.25.1"
+"core:node" = "24.23.0"
+"npm:oxfmt" = "0.81.0"
+"npm:oxlint" = "1.96.0"
+"npm:oxlint-tsgolint" = "7.0.2009"
+
+[tasks.build]
+run = "pnpm run build"
+
+[tasks.check]
+run = ["oxfmt --check .", "oxlint --type-aware -D warnings src test", "pnpm test"]
+
+[tasks.format]
+run = "oxfmt ."
+
+[tasks.package]
+run = "pnpm run package"
+
+[tasks.setup]
+run = "pnpm install --frozen-lockfile"
+
+[tasks.test]
+run = "pnpm test"

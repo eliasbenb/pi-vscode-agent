@@ -1,0 +1,16 @@
+{
+  "$schema": "https://raw.githubusercontent.com/oxc-project/oxc/main/npm/oxlint/configuration_schema.json",
+  "categories": { "correctness": "error" },
+  "rules": {
+    "no-restricted-imports": [
+      "error",
+      { "patterns": [{ "group": ["./*", "../*"], "message": "Use the #/ alias for project imports." }] }
+    ]
+  },
+  "overrides": [
+    {
+      "files": ["test/**/*.test.cjs"],
+      "rules": { "typescript/no-floating-promises": "off" }
+    }
+  ]
+}
