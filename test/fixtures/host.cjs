@@ -1,0 +1,42 @@
+const { readFileSync, writeFileSync } = require("node:fs");
+const { createServer } = require("node:http");
+const path = require("node:path");
+const { pathToFileURL } = require("node:url");
+const { WebSocketServer } = require("ws");
+const { AHP_VERSION } = require("#/host/versions");
+
+const { token, host, port } = JSON.parse(readFileSync(path.join(process.env.PI_AHP_DIR, "settings.json"), "utf8"));
+if (process.argv.some((arg) => arg.includes(token))) throw new Error("Token must not be in argv");
+writeFileSync(path.join(process.env.PI_AHP_DIR, "profile-path"), process.env.PI_CODING_AGENT_DIR ?? "");
+const server = createServer((_req, res) => res.writeHead(426).end());
+const ws = new WebSocketServer({ noServer: true });
+server.on("upgrade", (req, socket, head) => {
+  if (new URL(req.url, "ws://localhost").searchParams.get("tkn") !== token) {
+    socket.end("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n");
+    return;
+  }
+  ws.handleUpgrade(req, socket, head, (connection) => {
+    connection.on("message", (message) => {
+      const { id, method, params } = JSON.parse(message);
+      if (method !== "initialize" || params.channel !== "ahp-root://") return connection.close();
+      connection.send(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id,
+          result: {
+            serverInfo: { name: "pi-ahp", version: AHP_VERSION },
+            protocolVersion: "1.1.0",
+            defaultDirectory: pathToFileURL(process.cwd()).href,
+            snapshots: [{ resource: "ahp-root://", state: { agents: [{ models: [{}] }] } }],
+          },
+        }),
+      );
+    });
+  });
+});
+server.listen(port, host, () => process.stderr.write(`pi-ahp listening on ws://${host}:${port}?token=${token}\n`));
+process.once("SIGTERM", () => {
+  for (const client of ws.clients) client.terminate();
+  ws.close();
+  server.close(() => process.exit(0));
+});
