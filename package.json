@@ -1,0 +1,53 @@
+{
+  "name": "pi-vscode-agent",
+  "displayName": "Pi VS Code Agent",
+  "version": "0.0.0",
+  "description": "Run Pi in VS Code's native Chat using a remote agent host.",
+  "categories": [
+    "AI",
+    "Chat"
+  ],
+  "bugs": "https://github.com/eliasbenb/pi-vscode-agent/issues",
+  "license": "Apache-2.0",
+  "repository": "https://github.com/eliasbenb/pi-vscode-agent.git",
+  "publisher": "eliasbenb",
+  "main": "./dist/extension.cjs",
+  "imports": {
+    "#/package.json": "./package.json",
+    "#/test/*": "./test/*",
+    "#/*": "./dist/test/*.js"
+  },
+  "scripts": {
+    "build": "tsc --noEmit && esbuild src/extension.ts --bundle --platform=node --format=cjs --target=node22 --external:vscode --outfile=dist/extension.cjs",
+    "package": "vsce package --no-dependencies",
+    "test": "tsc --noEmit",
+    "vscode:prepublish": "pnpm run build"
+  },
+  "dependencies": {
+    "proper-lockfile": "4.1.2",
+    "ws": "8.23.1"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.4",
+    "@types/proper-lockfile": "4.1.4",
+    "@types/vscode": "1.146.0",
+    "@types/ws": "8.18.2",
+    "@vscode/vsce": "4.1.1",
+    "esbuild": "0.28.2",
+    "typescript": "7.0.2"
+  },
+  "extensionKind": [
+    "workspace"
+  ],
+  "engines": {
+    "vscode": "^1.149.0"
+  },
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false
+    },
+    "virtualWorkspaces": {
+      "supported": false
+    }
+  }
+}
