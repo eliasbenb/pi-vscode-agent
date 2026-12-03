@@ -10,6 +10,11 @@ export interface Health {
   modelCount: number;
 }
 
+interface PiRequest {
+  method: "listSessions" | "disposeSession";
+  params: { channel: string; limit?: number; cursor?: string };
+}
+
 function parseHealth(value: unknown): Health | undefined {
   if (
     !isRecord(value) ||
@@ -40,9 +45,10 @@ function readFrame(data: RawData): unknown {
   return JSON.parse(buffer.toString("utf8"));
 }
 
-type Exchange = { health: Health };
+type Exchange = { health: Health; result?: unknown };
 
-async function exchange(port: number, token: string, signal?: AbortSignal): Promise<Exchange> {
+// Do not retry a deletion if the connection drops before its reply.
+async function exchange(port: number, token: string, signal?: AbortSignal, request?: PiRequest): Promise<Exchange> {
   signal?.throwIfAborted();
   if (!validPort(port) || !validToken(token))
     throw new PiError("Pi has an invalid listener port or connection token. Restart Pi to refresh the host.");
@@ -50,15 +56,22 @@ async function exchange(port: number, token: string, signal?: AbortSignal): Prom
   endpoint.searchParams.set("tkn", token);
   const ws = new WebSocket(endpoint, { handshakeTimeout: 2500, maxPayload: 16 * 1024 * 1024 });
   return new Promise((resolve, reject) => {
+    let health: Health | undefined;
     let finished = false;
+    const deleting = request?.method === "disposeSession";
     const handshakeError =
       "The listener did not return the expected Pi AHP 1.1 handshake. Restart Pi or update the runtime.";
-    const timer = setTimeout(() => finish(new PiError("Timed out waiting for the local Pi AHP handshake.")), 5000);
-    const cancel = () => finish(new PiError("The Pi connection was cancelled."));
+    const operationError = deleting
+      ? "Pi could not confirm deletion. Check the session list before retrying."
+      : "Pi could not read its session list. Restart Pi and try again.";
+    let timer = setTimeout(() => finish(new PiError("Timed out waiting for the local Pi AHP handshake.")), 5000);
+    const cancel = () => finish(new PiError(health && deleting ? operationError : "The Pi connection was cancelled."));
     const disconnected = () =>
       finish(
         new PiError(
-          "The local Pi WebSocket could not be opened or closed unexpectedly. Run Pi: Restart Host to start it again.",
+          health
+            ? operationError
+            : "The local Pi WebSocket could not be opened or closed unexpectedly. Run Pi: Restart Host to start it again.",
         ),
       );
     function finish(value: Exchange | PiError) {
@@ -91,7 +104,7 @@ async function exchange(port: number, token: string, signal?: AbortSignal): Prom
       send(1, "initialize", {
         channel: ROOT_CHANNEL,
         clientId: `pi-vscode-agent-${randomUUID()}`,
-        clientInfo: { name: "pi-vscode-agent-probe" },
+        clientInfo: { name: request ? "pi-vscode-agent-session-manager" : "pi-vscode-agent-probe" },
         protocolVersions: ["1.1.0"],
         initialSubscriptions: [ROOT_CHANNEL],
       }),
@@ -100,12 +113,17 @@ async function exchange(port: number, token: string, signal?: AbortSignal): Prom
       if (finished) return;
       try {
         const message = readFrame(data);
-        if (!isRecord(message) || message.jsonrpc !== "2.0" || message.id !== 1) return;
-        const health = parseHealth(message.result);
-        if (!health || Object.hasOwn(message, "error")) throw new Error();
-        finish({ health });
+        if (!isRecord(message) || message.jsonrpc !== "2.0" || message.id !== (health ? 2 : 1)) return;
+        if (Object.hasOwn(message, "error") || !Object.hasOwn(message, "result")) throw new Error();
+        if (health) return finish({ health, result: message.result });
+        health = parseHealth(message.result);
+        if (!health) throw new Error();
+        if (!request) return finish({ health });
+        clearTimeout(timer);
+        timer = setTimeout(() => finish(new PiError(operationError)), 15000);
+        send(2, request.method, request.params);
       } catch {
-        finish(new PiError(handshakeError));
+        finish(new PiError(health ? operationError : handshakeError));
       }
     });
     signal?.addEventListener("abort", cancel, { once: true });
@@ -115,4 +133,8 @@ async function exchange(port: number, token: string, signal?: AbortSignal): Prom
 
 export async function probe(port: number, token: string, signal?: AbortSignal) {
   return (await exchange(port, token, signal)).health;
+}
+
+export async function requestPi(port: number, token: string, request: PiRequest, signal: AbortSignal) {
+  return (await exchange(port, token, signal, request)).result;
 }

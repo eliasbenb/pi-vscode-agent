@@ -10,6 +10,8 @@ if (process.argv.some((arg) => arg.includes(token))) throw new Error("Token must
 writeFileSync(path.join(process.env.PI_AHP_DIR, "profile-path"), process.env.PI_CODING_AGENT_DIR ?? "");
 const server = createServer((_req, res) => res.writeHead(426).end());
 const ws = new WebSocketServer({ noServer: true });
+const projectSession = "ahp-session:/project-session";
+let deleted = false;
 server.on("upgrade", (req, socket, head) => {
   if (new URL(req.url, "ws://localhost").searchParams.get("tkn") !== token) {
     socket.end("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n");
@@ -18,6 +20,30 @@ server.on("upgrade", (req, socket, head) => {
   ws.handleUpgrade(req, socket, head, (connection) => {
     connection.on("message", (message) => {
       const { id, method, params } = JSON.parse(message);
+      if (method === "listSessions" && params.channel === "ahp-root://") {
+        const item = (resource, title, directory) => ({
+          resource,
+          title,
+          provider: "pi",
+          workingDirectories: [pathToFileURL(directory).href],
+        });
+        const items = params.cursor
+          ? []
+          : [item("ahp-session:/other-session", "Other project", path.dirname(process.cwd()))];
+        if (params.cursor === "older" && !deleted) items.push(item(projectSession, "Project session", process.cwd()));
+        return connection.send(
+          JSON.stringify({ jsonrpc: "2.0", id, result: { items, nextCursor: params.cursor ? undefined : "older" } }),
+        );
+      }
+      if (method === "disposeSession") {
+        connection.send(
+          JSON.stringify({ jsonrpc: "2.0", method: "root/sessionRemoved", params: { session: params.channel } }),
+        );
+        if (params.channel !== projectSession)
+          return connection.send(JSON.stringify({ jsonrpc: "2.0", id, error: { code: -32602, message: "Not found" } }));
+        deleted = true;
+        return connection.send(JSON.stringify({ jsonrpc: "2.0", id, result: null }));
+      }
       if (method !== "initialize" || params.channel !== "ahp-root://") return connection.close();
       connection.send(
         JSON.stringify({

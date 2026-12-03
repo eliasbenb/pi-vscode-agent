@@ -9,6 +9,7 @@ const { fileURLToPath } = require("node:url");
 const { Runtime, startHost, selectAgentDirectory } = require("#/host/runtime");
 const { parsePort } = require("#/common");
 const { probe } = require("#/ahp/client");
+const { deletePiSession, listPiSessionPage } = require("#/ahp/sessions");
 
 async function bound() {
   const server = createServer();
@@ -63,6 +64,25 @@ test("start and restart a host on the same port", async (t) => {
   await assert.rejects(probe(options.port, options.token), /could not be opened/);
   const reopened = await startHost(options);
   await reopened.stop();
+});
+
+test("list and delete sessions in the current project", async (t) => {
+  const options = await launch(t);
+  const host = await startHost(options);
+  try {
+    const listener = { ...options, directory: host.health.defaultDirectory };
+    const first = await listPiSessionPage(listener);
+    assert.deepEqual(first, { items: [], nextCursor: "older" });
+    const older = await listPiSessionPage(listener, first.nextCursor);
+    assert.equal(older.items.length, 1);
+    const [session] = older.items;
+    assert.equal(session.title, "Project session");
+    await assert.rejects(deletePiSession(listener, { resource: "ahp-session:/missing" }), /could not confirm deletion/);
+    await deletePiSession(listener, session);
+    assert.deepEqual((await listPiSessionPage(listener, first.nextCursor)).items, []);
+  } finally {
+    await host.stop();
+  }
 });
 
 test("decline a port collision rather than connecting to the preexisting listener", async (t) => {

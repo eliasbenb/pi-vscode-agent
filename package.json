@@ -89,6 +89,10 @@
         "title": "Pi: Show Diagnostics"
       },
       {
+        "command": "piAgent.deleteSession",
+        "title": "Pi: Delete a Pi Session"
+      },
+      {
         "command": "piAgent.remove",
         "title": "Pi: Remove Pi from this Workspace"
       }

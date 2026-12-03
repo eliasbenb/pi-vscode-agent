@@ -8,6 +8,7 @@ import { ENABLED_KEY, HOSTS_KEY, matches, PI_HOST_NAME, SYNC_KEY, type Host } fr
 import { HostLifecycle } from "#/host/lifecycle";
 import { findNode, Runtime, selectAgentDirectory, type RunningHost } from "#/host/runtime";
 import { AHP_VERSION, PI_VERSION } from "#/host/versions";
+import { confirmSessionDeletion } from "#/vscode/connection-ui";
 import {
   askForwardedPort,
   askPort,
@@ -98,6 +99,7 @@ class PiExtension {
       command("update", () => this.connect("update")),
       command("listenerPort", () => this.changePort()),
       command("forwarding", () => this.changeForwarding()),
+      command("deleteSession", () => confirmSessionDeletion(this.connectionUI())),
       command("diagnostics", () => this.diagnostics()),
       command("remove", () => this.remove()),
       vscode.workspace.onDidChangeWorkspaceFolders(() => this.onWorkspaceChange()),
@@ -424,6 +426,26 @@ class PiExtension {
         },
       );
     }
+  }
+
+  private connectionUI() {
+    const current = this.connection;
+    if (!current) throw new PiError("Connect the managed Pi host for this workspace first.");
+    const { folder, host, scope, registration } = current;
+    return {
+      folder,
+      listener: {
+        port: host.port,
+        token: registration.connectionToken,
+        directory: host.health.defaultDirectory,
+        signal: scope.signal,
+      },
+      assertCurrent: () => {
+        if (current !== this.connection || scope.signal.aborted || !hasFolder(folder))
+          throw new PiError("The Pi host changed. Restart Pi and try again.");
+        this.assertRegistration(registration);
+      },
+    };
   }
 
   private async login() {
