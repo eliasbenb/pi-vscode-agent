@@ -36,6 +36,67 @@
     "esbuild": "0.28.2",
     "typescript": "7.0.2"
   },
+  "contributes": {
+    "configurationDefaults": {
+      "remote.portsAttributes": {
+        "31415": {
+          "label": "Pi VS Code Agent (AHP)"
+        },
+        "[\\\\/]eliasbenb\\.pi-vscode-agent[\\\\/]runtime-[^\\\\/]+[\\\\/]node_modules[\\\\/]pi-ahp[\\\\/]dist[\\\\/]bin[\\\\/]cli\\.js(?:[\"\\s]|$)": {
+          "label": "Pi VS Code Agent (AHP)"
+        }
+      }
+    },
+    "configuration": {
+      "title": "Pi VS Code Agent",
+      "properties": {
+        "piAgent.agentDirectory": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "ignoreSync": true,
+          "description": "Absolute path to the Pi profile used by the Chat host and login terminal. If blank, use PI_CODING_AGENT_DIR or Pi's default. Run Pi: Restart Host after changing this."
+        }
+      }
+    },
+    "commands": [
+      {
+        "command": "piAgent.setup",
+        "title": "Pi: Set up Pi"
+      },
+      {
+        "command": "piAgent.login",
+        "title": "Pi: Sign in to Pi"
+      },
+      {
+        "command": "piAgent.restartHost",
+        "title": "Pi: Restart Host"
+      },
+      {
+        "command": "piAgent.update",
+        "title": "Pi: Update Runtime"
+      },
+      {
+        "command": "piAgent.listenerPort",
+        "title": "Pi: Change Listener Port"
+      },
+      {
+        "command": "piAgent.forwarding",
+        "title": "Pi: Configure Port Forwarding"
+      },
+      {
+        "command": "piAgent.diagnostics",
+        "title": "Pi: Show Diagnostics"
+      },
+      {
+        "command": "piAgent.remove",
+        "title": "Pi: Remove Pi from this Workspace"
+      }
+    ]
+  },
+  "activationEvents": [
+    "onStartupFinished"
+  ],
   "extensionKind": [
     "workspace"
   ],
