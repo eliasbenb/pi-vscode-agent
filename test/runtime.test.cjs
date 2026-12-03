@@ -1,15 +1,17 @@
 const assert = require("node:assert/strict");
-const { randomBytes } = require("node:crypto");
-const { mkdtemp, readFile, rm, stat, realpath } = require("node:fs/promises");
+const { randomBytes, randomUUID } = require("node:crypto");
+const { mkdir, mkdtemp, readFile, rm, stat, realpath, writeFile } = require("node:fs/promises");
 const { createServer } = require("node:net");
 const os = require("node:os");
 const path = require("node:path");
 const { test } = require("node:test");
-const { fileURLToPath } = require("node:url");
-const { Runtime, startHost, selectAgentDirectory } = require("#/host/runtime");
+const { fileURLToPath, pathToFileURL } = require("node:url");
+const WebSocket = require("ws");
+const { Runtime, findNode, startHost, selectAgentDirectory } = require("#/host/runtime");
 const { parsePort } = require("#/common");
 const { probe } = require("#/ahp/client");
 const { deletePiSession, listPiSessionPage } = require("#/ahp/sessions");
+const { fakeModel } = require("#/test/fixtures/model.cjs");
 
 async function bound() {
   const server = createServer();
@@ -108,3 +110,192 @@ test("lease prevents another window from using the environment at the same time"
     await runtime.acquire(() => {})
   )();
 });
+
+async function vscodeExchange({ port, token }, clientName, requests, turnChannel) {
+  const ws = new WebSocket(`ws://127.0.0.1:${port}/?tkn=${token}`);
+  const replies = [];
+  const actions = [];
+  try {
+    return await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("Pi did not answer the test client")), 5000);
+      ws.on("error", reject);
+      ws.once("close", () => clearTimeout(timer));
+      ws.once("open", () =>
+        ws.send(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            method: "initialize",
+            params: {
+              channel: "ahp-root://",
+              clientId: randomUUID(),
+              protocolVersions: ["1.1.0"],
+              clientInfo: { name: clientName },
+              initialSubscriptions: ["ahp-root://"],
+            },
+          }),
+        ),
+      );
+      ws.on("message", (data) => {
+        const text = Buffer.isBuffer(data) ? data : Array.isArray(data) ? Buffer.concat(data) : Buffer.from(data);
+        const response = JSON.parse(text.toString("utf8"));
+        const action =
+          turnChannel &&
+          response.method === "action" &&
+          response.params.channel === turnChannel &&
+          response.params.action;
+        if (action) {
+          actions.push(action);
+          if (action.type === "chat/turnComplete") resolve([...replies, actions]);
+        }
+        if (response.id !== replies.length + 1) return;
+        if (response.id === 1 && !response.result) return reject(new Error("Pi did not initialize the test client"));
+        replies.push(response);
+        const request = requests[response.id - 1];
+        if (request) ws.send(JSON.stringify({ jsonrpc: "2.0", id: response.id + 1, ...request }));
+        else if (turnChannel) {
+          ws.send(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              method: "dispatchAction",
+              params: {
+                channel: turnChannel,
+                clientSeq: 1,
+                action: {
+                  type: "chat/turnStarted",
+                  turnId: randomUUID(),
+                  startedAt: new Date().toISOString(),
+                  message: { text: "Read the fixture file", origin: { kind: "user" } },
+                },
+              },
+            }),
+          );
+        } else resolve(replies);
+      });
+    });
+  } finally {
+    ws.terminate();
+  }
+}
+
+test(
+  "both VS Code clients discover Pi and share sessions through one pinned runtime across a restart",
+  { skip: !process.env.PI_RUNTIME_SMOKE, timeout: 360000 },
+  async (t) => {
+    const options = await launch(t);
+    const runtime = new Runtime(path.join(options.cwd, "storage"));
+    const release = await runtime.acquire(() => assert.fail("lease compromised"));
+    try {
+      const { node } = await findNode(runtime.storage);
+      const signal = AbortSignal.timeout(300000);
+      await runtime.install(node, signal);
+      assert(await runtime.installed());
+      const agentDirectory = path.join(options.cwd, "isolated-pi-profile");
+      const directory = path.join(agentDirectory, "sessions", "--test-project--");
+      await mkdir(directory, { recursive: true });
+      const model = await fakeModel();
+      t.after(model.stop);
+      await writeFile(
+        path.join(agentDirectory, "models.json"),
+        JSON.stringify({ providers: { local: model.provider } }),
+      );
+      await writeFile(
+        path.join(agentDirectory, "settings.json"),
+        JSON.stringify({ defaultProvider: "local", defaultModel: "local-smoke" }),
+      );
+      const project = path.join(options.cwd, "selected workspace");
+      await mkdir(project);
+      await writeFile(path.join(project, "probe.txt"), "read-from-selected-project");
+      const id = randomUUID();
+      const file = path.join(directory, `${id}.jsonl`);
+      const header = { type: "session", version: 3, id, timestamp: new Date().toISOString(), cwd: options.cwd };
+      await writeFile(file, `${JSON.stringify(header)}\n`);
+      const start = () => startHost({ ...options, signal, node, cli: runtime.hostCli, agentDirectory });
+      const host = await start();
+      const saved = `ahp-session:/${id}`;
+      const draftId = randomUUID();
+      const draft = `ahp-session:/${draftId}`;
+      const chat = `ahp-chat:/${draftId}`;
+      const list = { method: "listSessions", params: { channel: "ahp-root://" } };
+      const subscribe = { method: "subscribe", params: { channel: saved } };
+      const editor = "vscode-editor-window";
+      const agents = "vscode-agents-window";
+      try {
+        assert.equal(fileURLToPath(host.health.defaultDirectory), options.cwd);
+        await assert.rejects(
+          probe(options.port, randomBytes(32).toString("base64url")),
+          /rejected the connection token/,
+        );
+        const cwd = pathToFileURL(project).href;
+        const [init, created, opened, , events] = await vscodeExchange(
+          options,
+          agents,
+          [
+            { method: "createSession", params: { channel: draft, provider: "pi", workingDirectories: [cwd] } },
+            subscribe,
+            { method: "subscribe", params: { channel: chat } },
+          ],
+          chat,
+        );
+        assert(events.some((action) => action.type === "chat/delta"));
+        assert(events.some((action) => action.type === "chat/toolCallComplete"));
+        assert.match(model.toolResult, /read-from-selected-project/);
+        assert.equal(init.result.defaultDirectory, host.health.defaultDirectory);
+        assert(init.result.snapshots[0].state.agents.some((agent) => agent.provider === "pi"));
+        assert.equal(created.result, null);
+        assert.equal(opened.result.snapshot.resource, saved);
+        const [, sessions, refused] = await vscodeExchange(options, editor, [
+          list,
+          {
+            method: "disposeSession",
+            params: { channel: saved },
+          },
+        ]);
+        assert(sessions.result.items.some((session) => session.resource === saved));
+        assert(
+          sessions.result.items.some(
+            (session) => session.resource === draft && session.workingDirectories.includes(cwd),
+          ),
+        );
+        assert.match(refused.error?.message ?? "", /deleting sessions from VS Code is temporarily disabled/i);
+        await stat(file);
+      } finally {
+        await host.stop();
+      }
+      const restarted = await start();
+      try {
+        const resume = { method: "subscribe", params: { channel: chat } };
+        const [[, agentsOpened, agentsChat], [, editorOpened, editorChat]] = await Promise.all([
+          vscodeExchange(options, agents, [subscribe, resume]),
+          vscodeExchange(options, editor, [subscribe, resume]),
+        ]);
+        assert.deepEqual(agentsChat.result.snapshot.state.turns, editorChat.result.snapshot.state.turns);
+        assert.match(JSON.stringify(editorChat.result.snapshot.state.turns), /Smoke response/);
+        assert.equal(agentsOpened.result.snapshot.resource, saved);
+        assert.equal(editorOpened.result.snapshot.resource, saved);
+        const listener = { ...options, signal, directory: restarted.health.defaultDirectory };
+        const { items } = await listPiSessionPage(listener);
+        const session = items.find((entry) => entry.resource === saved);
+        assert(session);
+        await deletePiSession(listener, session);
+        await assert.rejects(stat(file), { code: "ENOENT" });
+        assert.deepEqual(
+          (await listPiSessionPage(listener)).items.map((entry) => entry.resource),
+          [],
+        );
+        assert.deepEqual(
+          (await listPiSessionPage({ ...listener, directory: pathToFileURL(project).href })).items.map(
+            (entry) => entry.resource,
+          ),
+          [draft],
+        );
+      } finally {
+        await restarted.stop();
+      }
+      await runtime.uninstall();
+      assert.equal(await runtime.installed(), false);
+    } finally {
+      await release();
+    }
+  },
+);
