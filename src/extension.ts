@@ -10,6 +10,7 @@ import { HostLifecycle } from "#/host/lifecycle";
 import { findNode, Runtime, selectAgentDirectory, type RunningHost } from "#/host/runtime";
 import { AHP_VERSION, PI_VERSION } from "#/host/versions";
 import { confirmSessionDeletion, setupAgentsWindow } from "#/vscode/connection-ui";
+import { chooseLogin } from "#/vscode/login";
 import {
   askForwardedPort,
   askPort,
@@ -420,7 +421,7 @@ class PiExtension {
     if (modelCount === 0) {
       this.notice(
         vscode.window.showWarningMessage(
-          "Pi found no models. Run /login in Pi or set the provider's environment variables. Then run Pi: Restart Host.",
+          "Pi found no models. Sign in or set the provider's environment variables. Then run Pi: Restart Host.",
           "Sign in to Pi",
           "Open Chat",
         ),
@@ -479,19 +480,29 @@ class PiExtension {
     const folder = this.connection?.folder ?? (await selectFolder(this.saved.folder, true));
     if (!folder) return;
     if (!(await this.runtime.installed())) throw new PiError("Run Pi: Set up Pi to install the login CLI first.");
-    const { node } = await findNode(this.runtime.storage, this.lifetime.signal);
+    const signal = this.lifetime.signal;
+    const { node } = await findNode(this.runtime.storage, signal);
+    const profile = agentDirectory();
+    const providers = await this.runtime.loginProviders(node, profile, signal).catch(() => []);
+    signal.throwIfAborted();
+    const login = await chooseLogin(providers);
+    if (!login) return;
+    signal.throwIfAborted();
     checkTrust();
+    if (!hasFolder(folder)) throw new PiError("The project folder was closed. Open it again before signing in.");
     vscode.window
       .createTerminal({
         name: "Pi Login",
         cwd: folder.uri,
         shellPath: node,
-        shellArgs: [this.runtime.piCli],
-        env: { NODE_OPTIONS: null, NODE_PATH: null, PI_CODING_AGENT_DIR: agentDirectory() ?? null },
+        shellArgs: [this.runtime.piCli, ...login.args],
+        env: { NODE_OPTIONS: null, NODE_PATH: null, PI_CODING_AGENT_DIR: profile ?? null },
       })
       .show();
     void vscode.window.showInformationMessage(
-      "In the Pi terminal, run /login and exit. Then run Pi: Restart Host to refresh the model list.",
+      login.manual
+        ? "Run /login in the Pi terminal, then exit and run Pi: Restart Host."
+        : "Finish signing in, then run Pi: Restart Host to refresh the model list.",
     );
   }
 

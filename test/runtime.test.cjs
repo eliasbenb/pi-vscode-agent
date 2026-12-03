@@ -197,8 +197,18 @@ test(
       t.after(model.stop);
       await writeFile(
         path.join(agentDirectory, "models.json"),
-        JSON.stringify({ providers: { local: model.provider } }),
+        JSON.stringify({
+          providers: {
+            local: model.provider,
+            "fixture-login": { name: "Fixture Login", oauth: "radius", baseUrl: model.provider.baseUrl },
+          },
+        }),
       );
+      const providers = await runtime.loginProviders(node, agentDirectory, signal);
+      const custom = providers.find(({ id }) => id === "fixture-login");
+      assert.equal(custom?.name, "Fixture Login");
+      assert.equal(custom.oauth, true);
+      await assert.rejects(stat(path.join(agentDirectory, "auth.json")), { code: "ENOENT" });
       await writeFile(
         path.join(agentDirectory, "settings.json"),
         JSON.stringify({ defaultProvider: "local", defaultModel: "local-smoke" }),

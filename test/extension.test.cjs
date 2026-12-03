@@ -22,6 +22,7 @@ test("Agents reuses the running host after a cancelled port change", async (t) =
   const secrets = new Map();
   const launched = [];
   const errors = [];
+  const terminals = [];
   let stopped = 0;
   let openedAgents = 0;
   let cancelInstall = false;
@@ -40,6 +41,7 @@ test("Agents reuses the running host after a cancelled port change", async (t) =
       cancel() {}
       dispose() {}
     },
+    QuickPickItemKind: { Separator: -1 },
     UIKind: { Desktop: 1 },
     Uri: { parse: (value) => ({ toString: () => value }) },
     ProgressLocation: { Notification: 1 },
@@ -79,6 +81,10 @@ test("Agents reuses the running host after a cancelled port change", async (t) =
         return "31416";
       },
       showQuickPick: async () => undefined,
+      createTerminal: (options) => {
+        terminals.push(options);
+        return { show() {} };
+      },
       showInformationMessage: async (_message, options, firstAction) => (options?.modal ? firstAction : undefined),
       showWarningMessage: async (_message, options, firstAction) => (options?.modal ? firstAction : undefined),
       showErrorMessage: async (message) => {
@@ -100,6 +106,10 @@ test("Agents reuses the running host after a cancelled port change", async (t) =
   };
   t.mock.method(runtime, "findNode", async () => ({ node: process.execPath, version: process.version }));
   t.mock.method(runtime.Runtime.prototype, "installed", async () => true);
+  const discover = t.mock.method(runtime.Runtime.prototype, "loginProviders", async () => [
+    { id: "fixture-both", name: "Fixture Both", oauth: true, apiKey: true },
+    { id: "fixture-oauth", name: "Fixture OAuth", oauth: true, apiKey: false },
+  ]);
   t.mock.method(runtime.Runtime.prototype, "acquire", async () => async () => {});
   const install = t.mock.method(runtime.Runtime.prototype, "install", async (_node, signal) => signal.throwIfAborted());
   t.mock.method(ahp, "probe", async () => ({ defaultDirectory: uri.toString(), modelCount: 1 }));
@@ -151,6 +161,39 @@ test("Agents reuses the running host after a cancelled port change", async (t) =
   const [other, chatHost] = settings.get(HOSTS_KEY);
   assert.deepEqual(other, unrelated);
   assert(chatHost.connectionToken);
+
+  await commands.get("piAgent.login")();
+  assert.deepEqual(terminals, []);
+  const picker = t.mock.method(vscode.window, "showQuickPick", async (items, options) =>
+    items.find((item) => (options.title === "Sign in to Pi" ? item.provider?.id === "fixture-both" : item.apiKey)),
+  );
+  await commands.get("piAgent.login")();
+  picker.mock.restore();
+  assert.equal(terminals.length, 1);
+  assert.equal(terminals[0].cwd, uri);
+  assert.deepEqual(terminals[0].shellArgs.slice(1), ["auth", "login", "fixture-both", "--api-key"]);
+
+  const accountPicker = t.mock.method(vscode.window, "showQuickPick", async (items, options) => {
+    assert.equal(options.title, "Sign in to Pi");
+    assert.equal(items[0].label, "Open Pi and run /login myself");
+    assert.deepEqual(items[1], { label: "Providers", kind: vscode.QuickPickItemKind.Separator });
+    return items.find((item) => item.provider?.id === "fixture-oauth");
+  });
+  await commands.get("piAgent.login")();
+  accountPicker.mock.restore();
+  assert.deepEqual(terminals[1].shellArgs.slice(1), ["auth", "login", "fixture-oauth"]);
+
+  discover.mock.mockImplementationOnce(async () => {
+    throw new Error("Discovery failed");
+  });
+  const fallback = t.mock.method(vscode.window, "showQuickPick", async (items) => {
+    assert.equal(items.length, 1);
+    return items[0];
+  });
+  await commands.get("piAgent.login")();
+  fallback.mock.restore();
+  assert.deepEqual(terminals[2].shellArgs.slice(1), ["--no-session"]);
+  assert.deepEqual(launched, [31415]);
 
   cancelInstall = true;
   await commands.get("piAgent.update")();

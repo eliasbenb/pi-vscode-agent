@@ -1,8 +1,9 @@
-import { spawn, type ChildProcess } from "node:child_process";
+import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { access, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { delimiter, dirname, isAbsolute, join } from "node:path";
+import { promisify } from "node:util";
 import lockfile from "proper-lockfile";
 import { probe } from "#/ahp/client";
 import { fileUriKey, isRecord, LOOPBACK, pathKey, PiError, PortInUse, validPort, validToken } from "#/common";
@@ -12,6 +13,33 @@ const AHP_PACKAGE = "pi-ahp";
 const PI_PACKAGE = "@earendil-works/pi-coding-agent";
 const HOST_CLI = join("node_modules", AHP_PACKAGE, "dist", "bin", "cli.js");
 const PI_CLI = join("node_modules", PI_PACKAGE, "dist", "bundle", "cli.js");
+const runNode = promisify(execFile);
+
+// Load provider metadata on the managed Node, without reading credentials or refreshing catalogs.
+const LIST_LOGIN_PROVIDERS = `
+import { ModelRuntime } from ${JSON.stringify(PI_PACKAGE)};
+const runtime = await ModelRuntime.create({
+  allowModelNetwork: false,
+  refreshOnCreate: false,
+  credentials: {
+    read: async () => undefined,
+    list: async () => [],
+    modify: async () => { throw new Error('Discovery cannot write credentials'); },
+    delete: async () => { throw new Error('Discovery cannot delete credentials'); },
+  },
+});
+const providers = runtime.getProviders().map(({ id, name, auth }) => ({
+  id, name, oauth: Boolean(auth?.oauth), apiKey: Boolean(auth?.apiKey?.login),
+}));
+console.log(JSON.stringify(providers.filter(({ oauth, apiKey }) => oauth || apiKey)));
+`;
+
+export interface LoginProvider {
+  id: string;
+  name: string;
+  oauth: boolean;
+  apiKey: boolean;
+}
 
 function runtimeEnv(node: string): NodeJS.ProcessEnv {
   const env = { ...process.env, NODE_OPTIONS: undefined, NODE_PATH: undefined } as NodeJS.ProcessEnv;
@@ -137,6 +165,34 @@ export class Runtime {
   }
   installed() {
     return hasRuntime(this.directory);
+  }
+
+  async loginProviders(
+    node: string,
+    agentDirectory: string | undefined,
+    signal: AbortSignal,
+  ): Promise<LoginProvider[]> {
+    const { stdout } = await runNode(node, ["--input-type=module", "--eval", LIST_LOGIN_PROVIDERS], {
+      cwd: this.directory,
+      env: { ...runtimeEnv(node), PI_CODING_AGENT_DIR: agentDirectory, PI_OFFLINE: "1" },
+      windowsHide: true,
+      signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
+      maxBuffer: 128 * 1024,
+    });
+    const providers: unknown = JSON.parse(stdout);
+    if (!Array.isArray(providers)) throw new PiError("Pi returned an invalid provider list.");
+    return providers
+      .filter(
+        (provider: unknown): provider is LoginProvider =>
+          isRecord(provider) &&
+          typeof provider.id === "string" &&
+          /^[a-z0-9][a-z0-9._-]*$/i.test(provider.id) &&
+          typeof provider.name === "string" &&
+          typeof provider.oauth === "boolean" &&
+          typeof provider.apiKey === "boolean" &&
+          (provider.oauth || provider.apiKey),
+      )
+      .sort((left, right) => left.name.localeCompare(right.name) || left.id.localeCompare(right.id));
   }
 
   async acquire(onCompromised: () => void) {
