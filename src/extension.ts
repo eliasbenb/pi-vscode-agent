@@ -7,6 +7,7 @@ import { AGENTS_HOSTS_KEY } from "#/connection/agents-window";
 import { directEndpoint, FORWARDING_SETTING, type EditorEndpoint } from "#/connection/forwarding";
 import { ENABLED_KEY, HOSTS_KEY, matches, PI_HOST_NAME, SYNC_KEY, type Host } from "#/connection/registration";
 import { HostLifecycle } from "#/host/lifecycle";
+import { PI_AGENT_NAME } from "#/host/preload";
 import { findNode, Runtime, selectAgentDirectory, type RunningHost } from "#/host/runtime";
 import { AHP_VERSION, PI_VERSION } from "#/host/versions";
 import { confirmSessionDeletion, setupAgentsWindow } from "#/vscode/connection-ui";
@@ -433,7 +434,7 @@ class PiExtension {
     } else {
       this.notice(
         vscode.window.showInformationMessage(
-          "Pi registered. Select pi [pi-vscode-agent] in Chat's agent/session picker.",
+          `Pi registered. Select ${PI_AGENT_NAME} [${PI_HOST_NAME}] in Chat's agent/session picker.`,
           "Open Chat",
           "Set up Agents Window",
         ),

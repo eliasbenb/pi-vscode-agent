@@ -7,6 +7,7 @@ import { promisify } from "node:util";
 import lockfile from "proper-lockfile";
 import { probe } from "#/ahp/client";
 import { fileUriKey, isRecord, LOOPBACK, pathKey, PiError, PortInUse, validPort, validToken } from "#/common";
+import { HOST_PRELOAD } from "#/host/preload";
 import { AHP_VERSION, PI_VERSION } from "#/host/versions";
 
 const AHP_PACKAGE = "pi-ahp";
@@ -298,9 +299,6 @@ export interface LaunchOptions {
   signal: AbortSignal;
 }
 
-// Stdin ties the CLI to the extension host even if VS Code never calls deactivate.
-const parentWatch = 'process.stdin.resume();process.stdin.on("end",()=>{if(!process.emit("SIGTERM"))process.exit(0)});';
-
 export async function startHost({ node, cli, cwd, stateDir, agentDirectory, port, token, signal }: LaunchOptions) {
   if (!validToken(token))
     throw new PiError("The stored Pi connection token is invalid. Remove Pi and set it up again.");
@@ -319,28 +317,16 @@ export async function startHost({ node, cli, cwd, stateDir, agentDirectory, port
     await rm(temp, { force: true });
   }
   signal.throwIfAborted();
-  const child = spawn(
-    node,
-    [
-      "--import",
-      `data:text/javascript,${encodeURIComponent(parentWatch)}`,
-      cli,
-      "--host",
-      LOOPBACK,
-      "--port",
-      String(port),
-    ],
-    {
-      cwd: directory,
-      env: {
-        ...runtimeEnv(node),
-        PI_AHP_DIR: stateDir,
-        PI_CODING_AGENT_DIR: agentDirectory ?? process.env.PI_CODING_AGENT_DIR,
-      },
-      stdio: ["pipe", "ignore", "pipe"],
-      windowsHide: true,
+  const child = spawn(node, ["--import", HOST_PRELOAD, cli, "--host", LOOPBACK, "--port", String(port)], {
+    cwd: directory,
+    env: {
+      ...runtimeEnv(node),
+      PI_AHP_DIR: stateDir,
+      PI_CODING_AGENT_DIR: agentDirectory ?? process.env.PI_CODING_AGENT_DIR,
     },
-  );
+    stdio: ["pipe", "ignore", "pipe"],
+    windowsHide: true,
+  });
   child.stdin.on("error", () => {});
   const exit = closed(child);
   let stopping: Promise<void> | undefined;

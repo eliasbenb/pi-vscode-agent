@@ -178,6 +178,14 @@ async function vscodeExchange({ port, token }, clientName, requests, turnChannel
   }
 }
 
+function assertPiBranding({ result }) {
+  const root = result.snapshots.find(({ resource }) => resource === "ahp-root://");
+  const pi = root?.state.agents.find(({ provider }) => provider === "pi");
+  assert.equal(pi?.displayName, "Pi");
+  assert.equal(pi.description, "Delegate tasks to Pi with eliasbenb/pi-vscode-agent.");
+  assert(pi.models.length > 0);
+}
+
 test(
   "both VS Code clients discover Pi and share sessions through one pinned runtime across a restart",
   { skip: !process.env.PI_RUNTIME_SMOKE, timeout: 360000 },
@@ -251,7 +259,7 @@ test(
         assert(events.some((action) => action.type === "chat/toolCallComplete"));
         assert.match(model.toolResult, /read-from-selected-project/);
         assert.equal(init.result.defaultDirectory, host.health.defaultDirectory);
-        assert(init.result.snapshots[0].state.agents.some((agent) => agent.provider === "pi"));
+        assertPiBranding(init);
         assert.equal(created.result, null);
         assert.equal(opened.result.snapshot.resource, saved);
         const [, sessions, refused] = await vscodeExchange(options, editor, [
@@ -275,10 +283,12 @@ test(
       const restarted = await start();
       try {
         const resume = { method: "subscribe", params: { channel: chat } };
-        const [[, agentsOpened, agentsChat], [, editorOpened, editorChat]] = await Promise.all([
+        const [[agentsInit, agentsOpened, agentsChat], [editorInit, editorOpened, editorChat]] = await Promise.all([
           vscodeExchange(options, agents, [subscribe, resume]),
           vscodeExchange(options, editor, [subscribe, resume]),
         ]);
+        assertPiBranding(agentsInit);
+        assertPiBranding(editorInit);
         assert.deepEqual(agentsChat.result.snapshot.state.turns, editorChat.result.snapshot.state.turns);
         assert.match(JSON.stringify(editorChat.result.snapshot.state.turns), /Smoke response/);
         assert.equal(agentsOpened.result.snapshot.resource, saved);
