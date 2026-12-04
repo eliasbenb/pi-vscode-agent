@@ -6,10 +6,14 @@ import { PI_AGENT_NAME } from "#/ahp/protocol";
 import { projectGuard, type Catalogue } from "#/host/guard";
 import { LEASE_TTL, WINDOW_MARKER } from "#/host/lease-policy";
 
+export { chatUsage } from "#/host/usage";
+
 const cli = pathToFileURL(realpathSync(process.argv[1]!));
 const host = new URL("../host/pi-host.js", cli).href;
 const serve = new URL("../host/serve.js", cli).href;
 const models = new URL("../pi/models.js", cli).href;
+const output = new URL("../pi/pi-output.js", cli).href;
+const outputConsumers = new Set(["event-mapper.js", "history.js"].map((name) => new URL(name, output).href));
 const wire = JSON.stringify(import.meta.url);
 const lease = process.env.PI_VSCODE_LEASE;
 const generation = process.env.PI_VSCODE_GENERATION;
@@ -63,8 +67,7 @@ export async function wrapHost<T extends PiHost>(
   return result;
 }
 
-// The host adapter hooks two imports in the pinned pi-ahp. Do not patch
-// node_modules or replace its transport, session engine or agent loop.
+// Adapt imports in the pinned pi-ahp without patching node_modules or replacing its transport or agent loop.
 registerHooks({
   resolve(specifier, context, nextResolve) {
     let source: string;
@@ -79,6 +82,11 @@ export const createPiHost = (options) => wrapHost(original, options, (file) => S
 export * from ${JSON.stringify(models)};
 export const buildAgentInfo = (...args) => ({ ...original(...args), displayName: ${JSON.stringify(PI_AGENT_NAME)},
   description: "Delegate tasks to Pi with eliasbenb/pi-vscode-agent." });`;
+    } else if (specifier === "./pi-output.js" && context.parentURL && outputConsumers.has(context.parentURL)) {
+      source = `import { usageOf as original } from ${JSON.stringify(output)};
+import { chatUsage } from ${wire};
+export * from ${JSON.stringify(output)};
+export const usageOf = (message) => chatUsage(original(message), message);`;
     } else return nextResolve(specifier, context);
     return { url: `data:text/javascript,${encodeURIComponent(source)}`, shortCircuit: true };
   },

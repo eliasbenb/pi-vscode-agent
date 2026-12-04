@@ -373,6 +373,8 @@ test(
       const draftId = randomUUID();
       const draft = `ahp-session:/${draftId}`;
       const chat = `ahp-chat:/${draftId}`;
+      const openChat = { method: "subscribe", params: { channel: chat } };
+      const usage = { inputTokens: 2500, outputTokens: 5, cacheReadTokens: 1800, model: "local/local-smoke" };
       const list = { method: "listSessions", params: { channel: "ahp-root://" } };
       const subscribe = { method: "subscribe", params: { channel: saved } };
       const editor = "vscode-editor-window";
@@ -407,12 +409,13 @@ test(
             // Stable's native remote picker can omit workingDirectories entirely.
             { method: "createSession", params: { channel: draft, provider: "pi" } },
             subscribe,
-            { method: "subscribe", params: { channel: chat } },
+            openChat,
           ],
           chat,
         );
         assert(events.some((action) => action.type === "chat/delta"));
         assert(events.some((action) => action.type === "chat/toolCallComplete"));
+        assert.deepEqual(events.findLast((action) => action.type === "chat/usage")?.usage, usage);
         assert.match(model.toolResult, /read-from-selected-project/);
         assert.equal(init.result.defaultDirectory, host.health.defaultDirectory);
         assertPiBranding(init);
@@ -439,15 +442,16 @@ test(
       }
       const restarted = await start();
       try {
-        const resume = { method: "subscribe", params: { channel: chat } };
         const [[agentsInit, agentsOpened, agentsChat], [editorInit, editorOpened, editorChat]] = await Promise.all([
-          vscodeExchange(options, agents, [subscribe, resume]),
-          vscodeExchange(options, editor, [subscribe, resume]),
+          vscodeExchange(options, agents, [subscribe, openChat]),
+          vscodeExchange(options, editor, [subscribe, openChat]),
         ]);
         assertPiBranding(agentsInit);
         assertPiBranding(editorInit);
-        assert.deepEqual(agentsChat.result.snapshot.state.turns, editorChat.result.snapshot.state.turns);
-        assert.match(JSON.stringify(editorChat.result.snapshot.state.turns), /Smoke response/);
+        const { turns } = editorChat.result.snapshot.state;
+        assert.deepEqual(agentsChat.result.snapshot.state.turns, turns);
+        assert.match(JSON.stringify(turns), /Smoke response/);
+        assert.deepEqual(turns.at(-1).usage, usage);
         assert.equal(agentsOpened.result.snapshot.resource, saved);
         assert.equal(editorOpened.result.snapshot.resource, saved);
         const listener = { ...options, signal, directory: restarted.health.defaultDirectory };

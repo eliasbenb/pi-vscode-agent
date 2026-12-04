@@ -11,14 +11,15 @@ async function fakeModel() {
       const toolMessage = messages.find((message) => message.role === "tool");
       if (toolMessage) toolResult = JSON.stringify(toolMessage.content);
       response.writeHead(200, { "Content-Type": "text/event-stream" });
-      const chunk = (delta, finish_reason = null) =>
+      const chunk = (delta, finish_reason = null, usage) =>
         response.write(
           `data: ${JSON.stringify({
             id: "local-smoke",
             object: "chat.completion.chunk",
             created: 1,
             model: "local-smoke",
-            choices: [{ index: 0, delta, finish_reason }],
+            choices: usage ? [] : [{ index: 0, delta, finish_reason }],
+            usage,
           })}\n\n`,
         );
       chunk({ role: "assistant" });
@@ -39,6 +40,12 @@ async function fakeModel() {
         });
         chunk({}, "tool_calls");
       }
+      chunk({}, null, {
+        prompt_tokens: 2500,
+        completion_tokens: 5,
+        total_tokens: 2505,
+        prompt_tokens_details: { cached_tokens: 1800, cache_write_tokens: 400 },
+      });
       response.end("data: [DONE]\n\n");
     } catch {
       response.destroy();
