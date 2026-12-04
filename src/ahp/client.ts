@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import WebSocket, { type RawData } from "ws";
-import { isRecord, LOOPBACK, PiError, validPort, validToken } from "#/common";
+import { PROJECT_HOST_ROUTING } from "#/ahp/protocol";
+import { fileUriKey, isRecord, LOOPBACK, PiError, validPort, validToken } from "#/common";
 import { AHP_VERSION } from "#/host/versions";
 
 export const ROOT_CHANNEL = "ahp-root://";
@@ -10,10 +11,17 @@ export interface Health {
   modelCount: number;
 }
 
-interface PiRequest {
+export interface ProjectListener {
+  port: number;
+  token: string;
+  directory: string;
+  signal: AbortSignal;
+}
+
+type PiRequest = {
   method: "listSessions" | "disposeSession";
   params: { channel: string; limit?: number; cursor?: string };
-}
+};
 
 function parseHealth(value: unknown): Health | undefined {
   if (
@@ -23,6 +31,8 @@ function parseHealth(value: unknown): Health | undefined {
     value.serverInfo.version !== AHP_VERSION ||
     value.protocolVersion !== "1.1.0" ||
     typeof value.defaultDirectory !== "string" ||
+    !isRecord(value._meta) ||
+    value._meta[PROJECT_HOST_ROUTING] !== true ||
     !Array.isArray(value.snapshots)
   )
     return;
@@ -47,8 +57,14 @@ function readFrame(data: RawData): unknown {
 
 type Exchange = { health: Health; result?: unknown };
 
-// Do not retry a deletion if the connection drops before its reply.
-async function exchange(port: number, token: string, signal?: AbortSignal, request?: PiRequest): Promise<Exchange> {
+// Never retry a mutation when the connection drops before its reply.
+async function exchange(
+  port: number,
+  token: string,
+  signal?: AbortSignal,
+  operation?: { request: PiRequest; directory: string },
+): Promise<Exchange> {
+  const request = operation?.request;
   signal?.throwIfAborted();
   if (!validPort(port) || !validToken(token))
     throw new PiError("Pi has an invalid listener port or connection token. Restart Pi to refresh the host.");
@@ -59,21 +75,14 @@ async function exchange(port: number, token: string, signal?: AbortSignal, reque
     let health: Health | undefined;
     let finished = false;
     const deleting = request?.method === "disposeSession";
-    const handshakeError =
-      "The listener did not return the expected Pi AHP 1.1 handshake. Restart Pi or update the runtime.";
+    const handshakeError = "That port didn't answer as a Pi host. Try Pi: Restart Host.";
     const operationError = deleting
-      ? "Pi could not confirm deletion. Check the session list before retrying."
-      : "Pi could not read its session list. Restart Pi and try again.";
-    let timer = setTimeout(() => finish(new PiError("Timed out waiting for the local Pi AHP handshake.")), 5000);
-    const cancel = () => finish(new PiError(health && deleting ? operationError : "The Pi connection was cancelled."));
+      ? "Couldn't confirm the deletion. Check the session list before trying again."
+      : "Couldn't load Pi sessions. Try Pi: Restart Host.";
+    let timer = setTimeout(() => finish(new PiError("Pi didn't answer in time.")), 5000);
+    const cancel = () => finish(new PiError(health && deleting ? operationError : "Pi disconnected."));
     const disconnected = () =>
-      finish(
-        new PiError(
-          health
-            ? operationError
-            : "The local Pi WebSocket could not be opened or closed unexpectedly. Run Pi: Restart Host to start it again.",
-        ),
-      );
+      finish(new PiError(health ? operationError : "Couldn't reach Pi. Try Pi: Restart Host."));
     function finish(value: Exchange | PiError) {
       if (finished) return;
       finished = true;
@@ -95,8 +104,8 @@ async function exchange(port: number, token: string, signal?: AbortSignal, reque
       finish(
         new PiError(
           response.statusCode === 401
-            ? "Pi rejected the connection token. Restart Pi to refresh the listener and registration."
-            : "The local listener did not accept an AHP WebSocket connection. Check the listener port.",
+            ? "Pi rejected the connection token. Try Pi: Restart Host."
+            : "Pi couldn't connect on that port. Check the listener port.",
         ),
       );
     });
@@ -118,10 +127,13 @@ async function exchange(port: number, token: string, signal?: AbortSignal, reque
         if (health) return finish({ health, result: message.result });
         health = parseHealth(message.result);
         if (!health) throw new Error();
-        if (!request) return finish({ health });
+        if (!operation) return finish({ health });
+        const directory = fileUriKey(operation.directory);
+        if (!directory || directory !== fileUriKey(health.defaultDirectory))
+          return finish(new PiError("Pi reported a different project directory. No session request was sent."));
         clearTimeout(timer);
         timer = setTimeout(() => finish(new PiError(operationError)), 15000);
-        send(2, request.method, request.params);
+        send(2, operation.request.method, operation.request.params);
       } catch {
         finish(new PiError(health ? operationError : handshakeError));
       }
@@ -135,6 +147,6 @@ export async function probe(port: number, token: string, signal?: AbortSignal) {
   return (await exchange(port, token, signal)).health;
 }
 
-export async function requestPi(port: number, token: string, request: PiRequest, signal: AbortSignal) {
-  return (await exchange(port, token, signal, request)).result;
+export async function requestPi({ port, token, signal, directory }: ProjectListener, request: PiRequest) {
+  return (await exchange(port, token, signal, { request, directory })).result;
 }

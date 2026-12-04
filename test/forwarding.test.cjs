@@ -2,16 +2,16 @@ const assert = require("node:assert/strict");
 const { test } = require("node:test");
 const { checkPrivateForwarding, directEndpoint, resolveForwardedEndpoint } = require("#/connection/forwarding");
 
-const { DEFAULT_PORT } = require("#/common");
 const { contributes } = require("#/package.json");
 
 const signal = () => new AbortController().signal;
 
-test("provide a Ports label for the default port and detected managed host processes", () => {
+test("label managed host processes in Ports without claiming a fixed port", () => {
   const attributes = contributes.configurationDefaults["remote.portsAttributes"];
-  const label = "Pi VS Code Agent (AHP)";
-  assert.equal(attributes[DEFAULT_PORT].label, label);
-  const processMatcher = new RegExp(Object.keys(attributes).find((key) => key !== String(DEFAULT_PORT)));
+  const [pattern] = Object.keys(attributes);
+  assert.equal(attributes[pattern].label, "Pi VS Code Agent (AHP)");
+  assert.equal(Object.keys(attributes).length, 1);
+  const processMatcher = new RegExp(pattern);
   assert.equal(
     processMatcher.test(
       "node /tmp/eliasbenb.pi-vscode-agent/runtime-0.6.4-1.7.0/node_modules/pi-ahp/dist/bin/cli.js --port 31547",
@@ -92,5 +92,5 @@ test("stop waiting when the editor is shutting down", async () => {
 test("refuse forwarding if VS Code is configured to bind beyond localhost", () => {
   checkPrivateForwarding(undefined);
   checkPrivateForwarding("localhost");
-  assert.throws(() => checkPrivateForwarding("allInterfaces"), /requires private port forwarding/);
+  assert.throws(() => checkPrivateForwarding("allInterfaces"), /Keep Pi's port private/);
 });

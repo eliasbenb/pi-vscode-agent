@@ -12,7 +12,7 @@ export type EditorEndpoint = {
 export function checkPrivateForwarding(localPortHost: string | undefined) {
   if (localPortHost && localPortHost !== "localhost") {
     throw new PiError(
-      'Pi requires private port forwarding. Set remote.localPortHost to "localhost", close any existing Pi forward on all interfaces, and restart Pi.',
+      "Keep Pi's port private. Set remote.localPortHost to \"localhost\", close Pi's public forward, then restart Pi.",
     );
   }
 }

@@ -1,4 +1,4 @@
-import { requestPi, ROOT_CHANNEL } from "#/ahp/client";
+import { requestPi, ROOT_CHANNEL, type ProjectListener } from "#/ahp/client";
 import { fileUriKey, isRecord, PiError } from "#/common";
 
 export interface SavedPiSession {
@@ -7,22 +7,19 @@ export interface SavedPiSession {
   modifiedAt?: string;
 }
 
-type Listener = { port: number; token: string; directory: string; signal: AbortSignal };
 const SESSION_CHANNEL = /^ahp-session:\/[^/?#\s]+$/;
 
-export async function listPiSessionPage({ port, token, directory, signal }: Listener, cursor?: string) {
-  const result = await requestPi(
-    port,
-    token,
-    { method: "listSessions", params: { channel: ROOT_CHANNEL, limit: 50, cursor } },
-    signal,
-  );
+export async function listPiSessionPage(listener: ProjectListener, cursor?: string) {
+  const result = await requestPi(listener, {
+    method: "listSessions",
+    params: { channel: ROOT_CHANNEL, limit: 50, cursor },
+  });
   if (!isRecord(result) || !Array.isArray(result.items))
     throw new PiError("Pi returned an invalid session list. Restart Pi and try again.");
-  const cwd = fileUriKey(directory);
+  const cwd = fileUriKey(listener.directory);
   const items: SavedPiSession[] = [];
   for (const entry of result.items as unknown[]) {
-    // Pi lists sessions for the whole profile; the delete picker is workspace-scoped.
+    // Independently check the host's catalogue before offering a session for deletion.
     if (
       !cwd ||
       !isRecord(entry) ||
@@ -49,15 +46,10 @@ export async function listPiSessionPage({ port, token, directory, signal }: List
 }
 
 // Call only after user confirmation, never during editor disposal.
-export async function deletePiSession({ port, token, signal }: Listener, session: SavedPiSession) {
+export async function deletePiSession(listener: ProjectListener, session: SavedPiSession) {
   if (!SESSION_CHANNEL.test(session.resource))
     throw new PiError("Invalid Pi session. Select it again before deleting.");
-  const result = await requestPi(
-    port,
-    token,
-    { method: "disposeSession", params: { channel: session.resource } },
-    signal,
-  );
+  const result = await requestPi(listener, { method: "disposeSession", params: { channel: session.resource } });
   if (result !== null)
     throw new PiError("Pi returned an unexpected deletion response. Check the session list before retrying.");
 }

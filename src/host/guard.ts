@@ -1,0 +1,173 @@
+import { realpathSync, statSync } from "node:fs";
+import { isAbsolute } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { PROJECT_HOST_ROUTING } from "#/ahp/protocol";
+import { isRecord, pathKey } from "#/common";
+
+const ROUTING_ERROR = "That folder is outside this host's project. Choose the Pi host for that folder.";
+const AGENTS_CLIENT = "vscode-agents-window";
+const EDITOR_CLIENT = "vscode-editor-window";
+type Client = typeof EDITOR_CLIENT | typeof AGENTS_CLIENT;
+
+type MessageHandler = (message: unknown) => void;
+interface Transport {
+  send: MessageHandler;
+  onMessage(handler: MessageHandler): void;
+  onClose(handler: () => void): void;
+  close(): void;
+}
+
+interface CataloguePage {
+  items: { workingDirectories?: unknown[] }[];
+  nextCursor?: string;
+}
+
+export interface Catalogue {
+  findSessionFile(id: string): Promise<string | undefined>;
+  list(limit?: number, cursor?: string, live?: () => unknown[]): Promise<CataloguePage>;
+}
+
+/** Authorize navigation to this project, not filesystem access by Pi's tools. */
+export function projectGuard(cwd: string, remote: boolean, hasLease: () => boolean) {
+  const root = realpathSync(cwd);
+  const key = pathKey(root);
+  const identity = statSync(root);
+  const canonical = pathToFileURL(root).href;
+  const clients = new Map<string, Client>();
+
+  function sameRoot(path: unknown, exact = false) {
+    if (typeof path !== "string" || !isAbsolute(path) || (exact && pathKey(path) !== key)) return false;
+    try {
+      const candidate = statSync(path);
+      return candidate.dev === identity.dev && candidate.ino === identity.ino && pathKey(realpathSync(path)) === key;
+    } catch {
+      return false;
+    }
+  }
+
+  function matchesUri(value: unknown, exact = false) {
+    if (typeof value !== "string") return false;
+    try {
+      const uri = new URL(value);
+      return (
+        uri.protocol === "file:" &&
+        !uri.search &&
+        !uri.hash &&
+        !uri.username &&
+        !uri.password &&
+        sameRoot(fileURLToPath(uri), exact)
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  function wrap(transport: Transport): Transport {
+    let client: Client | undefined;
+    const refuse = (request: Record<string, unknown>, note = ROUTING_ERROR) => {
+      if (Object.hasOwn(request, "id"))
+        transport.send({ jsonrpc: "2.0", id: request.id, error: { code: -32602, message: note } });
+      else transport.close();
+    };
+    return {
+      close: () => transport.close(),
+      onClose: (cb) => transport.onClose(cb),
+      send(message) {
+        // This marker is only emitted by a live guarded transport. Never trust a bare pi-ahp handshake.
+        if (
+          isRecord(message) &&
+          isRecord(message.result) &&
+          typeof message.result.protocolVersion === "string" &&
+          message.result.defaultDirectory === canonical
+        ) {
+          const meta = isRecord(message.result._meta) ? message.result._meta : {};
+          message = {
+            ...message,
+            result: { ...message.result, _meta: { ...meta, [PROJECT_HOST_ROUTING]: true } },
+          };
+        }
+        transport.send(message);
+      },
+      onMessage(handler) {
+        transport.onMessage((message) => {
+          if (!isRecord(message)) return;
+          if (!sameRoot(root) || !hasLease())
+            return refuse(message, "This Pi host is no longer running for that folder. Try Pi: Restart Host.");
+          const params = isRecord(message.params) ? message.params : {};
+          const method = message.method;
+          if (method === "initialize") {
+            const name = isRecord(params.clientInfo) ? params.clientInfo.name : undefined;
+            client = name === EDITOR_CLIENT || name === AGENTS_CLIENT ? name : undefined;
+            if (client && typeof params.clientId === "string") {
+              clients.set(params.clientId, client);
+              if (clients.size > 1024) {
+                const first = clients.keys().next().value;
+                if (first !== undefined) clients.delete(first);
+              }
+            }
+          } else if (method === "reconnect") {
+            // Stable reconnects without clientInfo. Unknown identities fail closed.
+            client = typeof params.clientId === "string" ? clients.get(params.clientId) : undefined;
+          }
+          if (method === "createSession") {
+            const roots = params.workingDirectories;
+            const omitted = roots === undefined || (Array.isArray(roots) && !roots.length);
+            const matches = Array.isArray(roots) && roots.length === 1 && matchesUri(roots[0]);
+            // Native Chat and Agents select a project by selecting its host. Stable
+            // can omit the directory; supply this host's canonical root in that case.
+            // Never override an explicit foreign, malformed, or multi-root request.
+            if (!(client ? omitted || matches : !remote && matches)) return refuse(message);
+            return handler({ ...message, params: { ...params, workingDirectories: [canonical] } });
+          }
+          if (method === "createTerminal") {
+            if ((remote && client !== AGENTS_CLIENT) || !matchesUri(params.cwd)) return refuse(message);
+            return handler({ ...message, params: { ...params, cwd: canonical } });
+          }
+          if (
+            (method === "resolveSessionConfig" || method === "sessionConfigCompletions") &&
+            params.workingDirectory !== undefined
+          ) {
+            if (!matchesUri(params.workingDirectory)) return refuse(message);
+            return handler({ ...message, params: { ...params, workingDirectory: canonical } });
+          }
+          handler(message);
+        });
+      },
+    };
+  }
+
+  function scopeCatalogue(catalogue: Catalogue, storedDirectory: (path: string) => unknown) {
+    const find = catalogue.findSessionFile.bind(catalogue);
+    const list = catalogue.list.bind(catalogue);
+    catalogue.findSessionFile = async (id) => {
+      const file = await find(id);
+      try {
+        // Check the saved cwd before hydration, not Pi's lossy directory key or a session ID.
+        if (file && sameRoot(storedDirectory(file), true)) return file;
+      } catch {
+        /* Unreadable sessions cannot be hydrated. */
+      }
+    };
+    catalogue.list = async (limit, cursor, live) => {
+      const items: CataloguePage["items"] = [];
+      const desired = Math.min(
+        Math.max(1, typeof limit === "number" && Number.isFinite(limit) ? Math.trunc(limit) : 30),
+        100,
+      );
+      // Stable reads one page; fill it with this project's sessions.
+      for (let pageNumber = 0; pageNumber < 100; pageNumber++) {
+        const page = await list(desired - items.length, cursor, live);
+        items.push(
+          ...page.items.filter(
+            (item) => item.workingDirectories?.length === 1 && matchesUri(item.workingDirectories[0], true),
+          ),
+        );
+        if (!page.nextCursor || page.nextCursor === cursor || items.length >= desired) return { ...page, items };
+        cursor = page.nextCursor;
+      }
+      return { items, nextCursor: cursor };
+    };
+  }
+
+  return { wrap, scopeCatalogue, alive: () => sameRoot(root) };
+}

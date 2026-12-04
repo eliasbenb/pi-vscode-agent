@@ -1,7 +1,6 @@
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-export const DEFAULT_PORT = 31415;
 export const LOOPBACK = "127.0.0.1";
 
 /** Only use this for errors that can be shown to the user. */

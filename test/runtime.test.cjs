@@ -1,21 +1,34 @@
 const assert = require("node:assert/strict");
 const { randomBytes, randomUUID } = require("node:crypto");
-const { mkdir, mkdtemp, readFile, rm, stat, realpath, writeFile } = require("node:fs/promises");
+const {
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  stat,
+  realpath,
+  symlink,
+  utimes,
+  writeFile,
+} = require("node:fs/promises");
 const { createServer } = require("node:net");
 const os = require("node:os");
 const path = require("node:path");
 const { test } = require("node:test");
 const { fileURLToPath, pathToFileURL } = require("node:url");
 const WebSocket = require("ws");
-const { Runtime, findNode, startHost, selectAgentDirectory } = require("#/host/runtime");
+const { Runtime, findNode, selectAgentDirectory } = require("#/host/runtime");
+const { startHost } = require("#/host/process");
+const { Project, assertRuntimeIdle } = require("#/host/project");
 const { parsePort } = require("#/common");
 const { probe } = require("#/ahp/client");
 const { deletePiSession, listPiSessionPage } = require("#/ahp/sessions");
 const { fakeModel } = require("#/test/fixtures/model.cjs");
 
-async function bound() {
+async function bound(port = 0) {
   const server = createServer();
-  await new Promise((done, fail) => server.once("error", fail).listen(0, "127.0.0.1", done));
+  await new Promise((done, fail) => server.once("error", fail).listen(port, "127.0.0.1", done));
   return { port: server.address().port, close: () => new Promise((done) => server.close(done)) };
 }
 async function launch(t) {
@@ -26,6 +39,7 @@ async function launch(t) {
   return {
     node: process.execPath,
     cli: require.resolve("#/test/fixtures/host.cjs"),
+    preload: path.resolve(__dirname, "../dist/test/host/preload.mjs"),
     cwd,
     stateDir: path.join(cwd, "state"),
     port: server.port,
@@ -63,9 +77,22 @@ test("start and restart a host on the same port", async (t) => {
     await host.stop();
   }
   assert.deepEqual(await host.exit, { code: 0, signal: null });
-  await assert.rejects(probe(options.port, options.token), /could not be opened/);
+  await assert.rejects(probe(options.port, options.token), /Couldn't reach Pi/);
   const reopened = await startHost(options);
   await reopened.stop();
+});
+
+test("a listener without the project guard never passes readiness", async (t) => {
+  const options = await launch(t);
+  const saved = process.env.PI_TEST_BARE_HOST;
+  process.env.PI_TEST_BARE_HOST = "1";
+  try {
+    await assert.rejects(startHost(options), /didn't answer as a Pi host/);
+    await assert.rejects(probe(options.port, options.token), /Couldn't reach Pi/);
+  } finally {
+    if (saved === undefined) delete process.env.PI_TEST_BARE_HOST;
+    else process.env.PI_TEST_BARE_HOST = saved;
+  }
 });
 
 test("list and delete sessions in the current project", async (t) => {
@@ -79,7 +106,15 @@ test("list and delete sessions in the current project", async (t) => {
     assert.equal(older.items.length, 1);
     const [session] = older.items;
     assert.equal(session.title, "Project session");
-    await assert.rejects(deletePiSession(listener, { resource: "ahp-session:/missing" }), /could not confirm deletion/);
+    await assert.rejects(
+      deletePiSession({ ...listener, directory: pathToFileURL(path.dirname(options.cwd)).href }, session),
+      /different project directory/,
+    );
+    assert.deepEqual((await listPiSessionPage(listener, first.nextCursor)).items, [session]);
+    await assert.rejects(
+      deletePiSession(listener, { resource: "ahp-session:/missing" }),
+      /Couldn't confirm the deletion/,
+    );
     await deletePiSession(listener, session);
     assert.deepEqual((await listPiSessionPage(listener, first.nextCursor)).items, []);
   } finally {
@@ -94,21 +129,106 @@ test("decline a port collision rather than connecting to the preexisting listene
   await assert.rejects(startHost({ ...options, port: occupied.port }), /port .* already in use/);
 });
 
-test("lease prevents another window from using the environment at the same time", async (t) => {
+test("two project hosts coexist; two windows for one project share the listener until the last closes", async (t) => {
   const options = await launch(t);
   const runtime = new Runtime(path.join(options.cwd, "storage"));
-  const release = await runtime.acquire(() => assert.fail("lease compromised"));
+  t.mock.method(runtime, "installed", async () => true);
+  Object.defineProperty(runtime, "hostCli", { value: options.cli });
+  const second = path.join(options.cwd, "project-two");
+  await mkdir(second);
+  const [a, same, b] = await Promise.all([options.cwd, options.cwd, second].map((cwd) => Project.open(runtime, cwd)));
+  const connect = (project) =>
+    project.connect({
+      node: options.node,
+      preload: options.preload,
+      remote: true,
+      signal: options.signal,
+      onFailure: assert.fail,
+    });
+  const [left, right, other] = await Promise.all([a, same, b].map(connect));
   try {
+    assert.equal(left.port, right.port);
+    assert.equal(left.token, right.token);
+    assert.notEqual(left.port, other.port);
+    assert.notEqual(left.token, other.token);
+    assert.notEqual(left.reused, right.reused);
+    assert.notEqual(a.directory, b.directory);
     await assert.rejects(
-      runtime.acquire(() => {}),
-      /could not lock/i,
+      runtime.withInstallation(options.signal, (s) => assertRuntimeIdle(runtime.storage, s)),
+      /disconnect the other Pi windows/,
     );
+    await left.release();
+    await probe(right.port, right.token);
+    await right.release();
+    await assert.rejects(probe(right.port, right.token), /Couldn't reach Pi/);
+    await probe(other.port, other.token);
   } finally {
-    await release();
+    await Promise.all([left, right, other].map((lease) => lease.release()));
   }
-  await (
-    await runtime.acquire(() => {})
-  )();
+  await runtime.withInstallation(options.signal, (s) => assertRuntimeIdle(runtime.storage, s));
+});
+
+test("a project recovers from an expired lease even if its old host metadata is unreadable", async (t) => {
+  const options = await launch(t);
+  const runtime = new Runtime(path.join(options.cwd, "storage"));
+  t.mock.method(runtime, "installed", async () => true);
+  Object.defineProperty(runtime, "hostCli", { value: options.cli });
+  const project = await Project.open(runtime, options.cwd);
+  const connect = () =>
+    project.connect({
+      node: options.node,
+      preload: options.preload,
+      remote: false,
+      signal: options.signal,
+      onFailure: assert.fail,
+    });
+  const old = await connect();
+  const live = path.join(project.directory, "live");
+  const members = (await readdir(live)).filter((name) => name.startsWith("window-"));
+  await Promise.all(members.map((member) => utimes(path.join(live, member), 1, 1)));
+  await writeFile(path.join(live, "host.json"), "{");
+  const fresh = await connect();
+  try {
+    assert.equal(fresh.reused, false);
+    assert.equal(fresh.port, old.port);
+    await old.release(); // The expired member cannot remove the new one.
+    await probe(fresh.port, fresh.token);
+  } finally {
+    await fresh.release();
+  }
+});
+
+test("a previously used automatic port can be replaced without reusing another listener", async (t) => {
+  const options = await launch(t);
+  const runtime = new Runtime(path.join(options.cwd, "storage"));
+  t.mock.method(runtime, "installed", async () => true);
+  Object.defineProperty(runtime, "hostCli", { value: options.cli });
+  const project = await Project.open(runtime, options.cwd);
+  const connect = (port) =>
+    project.connect({
+      node: options.node,
+      preload: options.preload,
+      remote: false,
+      port,
+      signal: options.signal,
+      onFailure: assert.fail,
+    });
+  const first = await connect();
+  await first.release();
+  const occupied = await bound(first.port);
+  try {
+    await assert.rejects(connect(first.port), /already in use/);
+    const reopened = await connect();
+    try {
+      assert.notEqual(reopened.port, first.port);
+      assert.equal(reopened.token, first.token);
+      await probe(reopened.port, reopened.token);
+    } finally {
+      await reopened.release();
+    }
+  } finally {
+    await occupied.close();
+  }
 });
 
 async function vscodeExchange({ port, token }, clientName, requests, turnChannel) {
@@ -192,12 +312,22 @@ test(
   async (t) => {
     const options = await launch(t);
     const runtime = new Runtime(path.join(options.cwd, "storage"));
-    const release = await runtime.acquire(() => assert.fail("lease compromised"));
-    try {
-      const { node } = await findNode(runtime.storage);
-      const signal = AbortSignal.timeout(300000);
-      await runtime.install(node, signal);
-      assert(await runtime.installed());
+    await mkdir(runtime.storage, { recursive: true });
+    const signal = AbortSignal.timeout(300000);
+    const { node } = await findNode(runtime.storage);
+    const cli = runtime.hostCli;
+    if (process.env.PI_RUNTIME_SMOKE === "1") {
+      await runtime.withInstallation(signal, (signal) => runtime.install(node, signal));
+    } else {
+      await mkdir(runtime.directory);
+      await symlink(
+        path.resolve(process.env.PI_RUNTIME_SMOKE, "node_modules"),
+        path.join(runtime.directory, "node_modules"),
+        "junction",
+      );
+    }
+    assert(await runtime.installed());
+    {
       const agentDirectory = path.join(options.cwd, "isolated-pi-profile");
       const directory = path.join(agentDirectory, "sessions", "--test-project--");
       await mkdir(directory, { recursive: true });
@@ -221,15 +351,24 @@ test(
         path.join(agentDirectory, "settings.json"),
         JSON.stringify({ defaultProvider: "local", defaultModel: "local-smoke" }),
       );
-      const project = path.join(options.cwd, "selected workspace");
-      await mkdir(project);
+      const project = options.cwd;
+      const otherProject = path.join(project, "other-project");
+      await mkdir(otherProject);
       await writeFile(path.join(project, "probe.txt"), "read-from-selected-project");
       const id = randomUUID();
       const file = path.join(directory, `${id}.jsonl`);
       const header = { type: "session", version: 3, id, timestamp: new Date().toISOString(), cwd: options.cwd };
       await writeFile(file, `${JSON.stringify(header)}\n`);
-      const start = () => startHost({ ...options, signal, node, cli: runtime.hostCli, agentDirectory });
-      const host = await start();
+      const otherId = randomUUID();
+      await writeFile(
+        path.join(directory, `${otherId}.jsonl`),
+        `${JSON.stringify({ ...header, id: otherId, cwd: otherProject })}\n`,
+      );
+      const start = (port = options.port) =>
+        startHost({ ...options, port, signal, node, cli, agentDirectory, remote: true });
+      const host = await start(0);
+      options.port = host.port;
+      assert.equal(JSON.parse(await readFile(path.join(options.stateDir, "settings.json"), "utf8")).port, host.port);
       const saved = `ahp-session:/${id}`;
       const draftId = randomUUID();
       const draft = `ahp-session:/${draftId}`;
@@ -245,11 +384,28 @@ test(
           /rejected the connection token/,
         );
         const cwd = pathToFileURL(project).href;
+        const attempt = (workingDirectories) => ({
+          method: "createSession",
+          params: {
+            channel: `ahp-session:/${randomUUID()}`,
+            provider: "pi",
+            workingDirectories,
+          },
+        });
+        for (const client of [agents, editor]) {
+          const [, foreign] = await vscodeExchange(options, client, [attempt([pathToFileURL(otherProject).href])]);
+          assert.match(foreign.error.message, /outside this host's project/);
+        }
+        const [, leaked] = await vscodeExchange(options, agents, [
+          { method: "subscribe", params: { channel: `ahp-session:/${otherId}` } },
+        ]);
+        assert(leaked.error);
         const [init, created, opened, , events] = await vscodeExchange(
           options,
-          agents,
+          editor,
           [
-            { method: "createSession", params: { channel: draft, provider: "pi", workingDirectories: [cwd] } },
+            // Stable's native remote picker can omit workingDirectories entirely.
+            { method: "createSession", params: { channel: draft, provider: "pi" } },
             subscribe,
             { method: "subscribe", params: { channel: chat } },
           ],
@@ -269,6 +425,7 @@ test(
             params: { channel: saved },
           },
         ]);
+        assert(!sessions.result.items.some((session) => session.resource === `ahp-session:/${otherId}`));
         assert(sessions.result.items.some((session) => session.resource === saved));
         assert(
           sessions.result.items.some(
@@ -301,21 +458,17 @@ test(
         await assert.rejects(stat(file), { code: "ENOENT" });
         assert.deepEqual(
           (await listPiSessionPage(listener)).items.map((entry) => entry.resource),
-          [],
-        );
-        assert.deepEqual(
-          (await listPiSessionPage({ ...listener, directory: pathToFileURL(project).href })).items.map(
-            (entry) => entry.resource,
-          ),
           [draft],
+        );
+        await assert.rejects(
+          listPiSessionPage({ ...listener, directory: pathToFileURL(otherProject).href }),
+          /different project directory/,
         );
       } finally {
         await restarted.stop();
       }
-      await runtime.uninstall();
+      await runtime.withInstallation(signal, () => runtime.uninstall());
       assert.equal(await runtime.installed(), false);
-    } finally {
-      await release();
     }
   },
 );

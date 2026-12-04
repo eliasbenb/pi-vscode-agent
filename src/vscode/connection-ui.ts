@@ -1,19 +1,19 @@
 import * as vscode from "vscode";
-import { probe } from "#/ahp/client";
+import { probe, type ProjectListener } from "#/ahp/client";
 import { deletePiSession, listPiSessionPage, type SavedPiSession } from "#/ahp/sessions";
 import { PiError } from "#/common";
 import { agentsConnectionUrl, AGENTS_HOSTS_KEY } from "#/connection/agents-window";
-import { PI_HOST_NAME, type Host } from "#/connection/registration";
-import { excludeHostListFromSync, hostListExcludedFromSync } from "#/vscode/settings";
+import { type Host } from "#/connection/registration";
+import { type DesktopSettings } from "#/vscode/settings";
 
 const OPEN_AGENTS = "workbench.action.openAgentsWindow";
-const HOME = "https://github.com/eliasbenb/pi-vscode-agent";
 
 interface ConnectionUI {
   folder: vscode.WorkspaceFolder;
   registration: Host;
-  listener: { port: number; token: string; directory: string; signal: AbortSignal };
-  assertCurrent(): void;
+  listener: ProjectListener;
+  settings: DesktopSettings;
+  assertCurrent(): Promise<void>;
 }
 
 export async function setupAgentsWindow(
@@ -23,49 +23,42 @@ export async function setupAgentsWindow(
 ) {
   const { registration, listener } = connection;
   const choice = await vscode.window.showInformationMessage(
-    "Add this Pi host to the Agents window",
+    `Use ${registration.name} in Agents?`,
     {
       modal: true,
       detail: [
-        `Address: ${registration.address}. Keep the project window open to keep Pi and its port forward running.`,
-        previous && previous !== registration.address
-          ? `Remove the old Pi entry (${previous}) from Agents before adding this address.`
-          : "Skip this if Pi already works in Agents.",
-        `Run Agents: Add Remote Agent Host… and paste the URL. Use ${PI_HOST_NAME} as the name.`,
-        "The URL includes a token. Paste it only into that prompt and clear the clipboard afterward. VS Code saves the token in plaintext User Settings. Pi excludes the Agents host list from Settings Sync.",
+        ...(previous && previous !== registration.address
+          ? [`Remove the old entry (${previous}) in Agents first.`]
+          : []),
+        `In Agents, run Add Remote Agent Host…, paste the URL, and name it ${registration.name}. Keep this project window open.`,
+        "The URL contains a token. Paste it only in Agents, then clear your clipboard. VS Code saves the token in User Settings; Pi keeps the list out of Settings Sync.",
       ].join("\n\n"),
     },
     "Copy URL and Open Agents",
   );
   if (!choice) return;
-  connection.assertCurrent();
+  await connection.assertCurrent();
   const url = agentsConnectionUrl(registration);
-  await excludeHostListFromSync(AGENTS_HOSTS_KEY);
+  await connection.settings.excludeFromSync(AGENTS_HOSTS_KEY, listener.signal);
   await probe(listener.port, listener.token, listener.signal);
   await saveAddress(registration.address);
-  connection.assertCurrent();
-  if (!hostListExcludedFromSync(AGENTS_HOSTS_KEY))
+  await connection.assertCurrent();
+  if (!(await connection.settings.isExcluded(AGENTS_HOSTS_KEY)))
     throw new PiError("The Agents host list's Settings Sync exclusion changed. No connection token was copied.");
   await vscode.env.clipboard.writeText(url);
   void Promise.resolve(
-    vscode.window.showInformationMessage(
-      "Pi URL copied. In the Agents window, run Agents: Add Remote Agent Host… and paste it. Clear the clipboard when done.",
-      "Clear Copied URL",
-      "Setup Guide",
-    ),
+    vscode.window.showInformationMessage("URL copied. Paste it in Agents: Add Remote Agent Host…", "Clear Clipboard"),
   )
     .then(async (action) => {
-      if (action === "Clear Copied URL" && (await vscode.env.clipboard.readText()) === url)
+      if (action === "Clear Clipboard" && (await vscode.env.clipboard.readText()) === url)
         await vscode.env.clipboard.writeText("");
-      if (action === "Setup Guide")
-        await vscode.env.openExternal(vscode.Uri.parse(`${HOME}#connect-to-the-agents-window`));
     })
     .catch(() => {});
   try {
     await vscode.commands.executeCommand(OPEN_AGENTS);
   } catch {
     void vscode.window.showInformationMessage(
-      "Open the Agents window from the title bar or Chat: Open Agents Window, then add the Pi host there.",
+      "Couldn't open Agents. Open it from the title bar and add the host there.",
     );
   }
 }
@@ -76,12 +69,12 @@ export async function confirmSessionDeletion(connection: ConnectionUI) {
   let cursor: string | undefined;
   do {
     const page = await vscode.window.withProgress(
-      { location: vscode.ProgressLocation.Notification, title: "Loading Pi sessions for this project" },
+      { location: vscode.ProgressLocation.Notification, title: "Loading Pi sessions…" },
       () => listPiSessionPage(listener, cursor),
     );
     cursor = page.nextCursor;
     if (cursor) {
-      if (visited.has(cursor)) throw new PiError("Pi repeated a session list page. Restart Pi and try again.");
+      if (visited.has(cursor)) throw new PiError("Pi returned the same sessions twice. Try Pi: Restart Host.");
       visited.add(cursor);
     }
     const choices: (vscode.QuickPickItem & { session?: SavedPiSession })[] = page.items.map((session) => {
@@ -98,10 +91,10 @@ export async function confirmSessionDeletion(connection: ConnectionUI) {
       void vscode.window.showInformationMessage("No more Pi sessions for this folder.");
       return;
     }
-    connection.assertCurrent();
+    await connection.assertCurrent();
     const choice = await vscode.window.showQuickPick(choices, {
       title: `Delete a Pi session from ${folder.name}`,
-      placeHolder: "Select a session to review before deleting",
+      placeHolder: "Choose a session",
     });
     if (!choice) return;
     const session = choice.session;
@@ -110,14 +103,14 @@ export async function confirmSessionDeletion(connection: ConnectionUI) {
       `Delete Pi session "${session.title}"?`,
       {
         modal: true,
-        detail: `${choice.detail}\nProject: ${folder.uri.fsPath}\n\nThis deletes the session history from Pi and may be permanent. Any running turn in the session will stop.`,
+        detail: `${folder.uri.fsPath}\n\nThis deletes the conversation and stops it if it's running. It won't undo file edits.`,
       },
       "Delete Session",
     );
     if (!approved) return;
-    connection.assertCurrent();
+    await connection.assertCurrent();
     await vscode.window.withProgress(
-      { location: vscode.ProgressLocation.Notification, title: "Deleting the selected Pi session" },
+      { location: vscode.ProgressLocation.Notification, title: "Deleting Pi session…" },
       () => deletePiSession(listener, session),
     );
     void vscode.window.showInformationMessage("Pi session deleted.");

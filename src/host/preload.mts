@@ -1,0 +1,115 @@
+import { existsSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { registerHooks } from "node:module";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { PI_AGENT_NAME } from "#/ahp/protocol";
+import { projectGuard, type Catalogue } from "#/host/guard";
+import { LEASE_TTL, WINDOW_MARKER } from "#/host/lease-policy";
+
+const cli = pathToFileURL(realpathSync(process.argv[1]!));
+const host = new URL("../host/pi-host.js", cli).href;
+const serve = new URL("../host/serve.js", cli).href;
+const models = new URL("../pi/models.js", cli).href;
+const wire = JSON.stringify(import.meta.url);
+const lease = process.env.PI_VSCODE_LEASE;
+const generation = process.env.PI_VSCODE_GENERATION;
+
+function owns(directory: string) {
+  try {
+    return !!generation && readFileSync(join(directory, "generation"), "utf8") === generation;
+  } catch {
+    return false;
+  }
+}
+
+function live(directory: string) {
+  try {
+    return (
+      owns(directory) &&
+      !existsSync(join(directory, "stop")) &&
+      readdirSync(directory).some((name) => {
+        if (!WINDOW_MARKER.test(name)) return false;
+        try {
+          return Date.now() - statSync(join(directory, name)).mtimeMs < LEASE_TTL;
+        } catch {
+          return false;
+        }
+      })
+    );
+  } catch {
+    return false;
+  }
+}
+
+const guard = projectGuard(process.cwd(), process.env.PI_VSCODE_REMOTE === "1", () => !lease || live(lease));
+
+type Transport = Parameters<typeof guard.wrap>[0];
+interface HostOptions {
+  sessionStorage: { catalogue: Catalogue };
+}
+interface PiHost {
+  host: { accept(transport: Transport): unknown };
+}
+
+export async function wrapHost<T extends PiHost>(
+  create: (options: HostOptions) => Promise<T>,
+  options: HostOptions,
+  storedDirectory: (file: string) => unknown,
+) {
+  guard.scopeCatalogue(options.sessionStorage.catalogue, storedDirectory);
+  const result = await create(options);
+  const accept = result.host.accept.bind(result.host);
+  result.host.accept = (transport) => accept(guard.wrap(transport));
+  return result;
+}
+
+// The host adapter hooks two imports in the pinned pi-ahp. Do not patch
+// node_modules or replace its transport, session engine or agent loop.
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    let source: string;
+    if (context.parentURL === serve && specifier === "./pi-host.js") {
+      const pi = nextResolve("@earendil-works/pi-coding-agent", { ...context, parentURL: host }).url;
+      source = `import { createPiHost as original } from ${JSON.stringify(host)};
+import { SessionManager } from ${JSON.stringify(pi)};
+import { wrapHost } from ${wire};
+export const createPiHost = (options) => wrapHost(original, options, (file) => SessionManager.open(file).getCwd());`;
+    } else if (context.parentURL === host && specifier === "../pi/models.js") {
+      source = `import { buildAgentInfo as original } from ${JSON.stringify(models)};
+export * from ${JSON.stringify(models)};
+export const buildAgentInfo = (...args) => ({ ...original(...args), displayName: ${JSON.stringify(PI_AGENT_NAME)},
+  description: "Delegate tasks to Pi with eliasbenb/pi-vscode-agent." });`;
+    } else return nextResolve(specifier, context);
+    return { url: `data:text/javascript,${encodeURIComponent(source)}`, shortCircuit: true };
+  },
+});
+
+function shutdown() {
+  if (!process.emit("SIGTERM")) process.exit(0);
+  setTimeout(() => process.exit(1), 3500).unref();
+}
+
+if (lease) {
+  if (!live(lease)) process.exit(1);
+  writeFileSync(join(lease, "pid"), String(process.pid), { mode: 0o600 });
+  process.on("exit", () => {
+    if (owns(lease)) {
+      try {
+        writeFileSync(join(lease, "closed"), "", { mode: 0o600 });
+      } catch {
+        /* The lease may already have been reaped. */
+      }
+    }
+  });
+  process.stderr.on("error", () => {});
+  const watch = setInterval(() => {
+    if (!live(lease) || !guard.alive()) {
+      clearInterval(watch);
+      shutdown();
+    }
+  }, 750);
+  watch.unref();
+} else {
+  process.stdin.resume();
+  process.stdin.on("end", shutdown);
+}

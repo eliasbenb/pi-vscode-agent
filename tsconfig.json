@@ -1,16 +1,17 @@
 {
   "compilerOptions": {
     "target": "ES2022",
+    "lib": ["ES2024"],
     "module": "Node16",
     "rootDir": "src",
     "outDir": "dist/test",
     "paths": {
-      "#/*": ["./src/*"]
+      "#/*": ["./src/*.ts"]
     },
     "strict": true,
     "noUncheckedIndexedAccess": true,
     "skipLibCheck": true,
     "types": ["node", "vscode"]
   },
-  "include": ["src/**/*.ts"]
+  "include": ["src/**/*.ts", "src/**/*.mts"]
 }

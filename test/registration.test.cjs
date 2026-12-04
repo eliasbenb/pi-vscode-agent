@@ -1,137 +1,60 @@
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
-const { PI_HOST_NAME, SettingsRegistration, readJournal } = require("#/connection/registration");
+const { ownership, planRegistration, readOwner } = require("#/connection/registration-plan");
 
-const pi = {
-  name: PI_HOST_NAME,
-  address: "127.0.0.1:31415",
-  connectionToken: "fake-test-token",
-};
-const user = { name: "User host", address: "example.test:9999", extra: "keep" };
-function setup(initial, initialJournal = []) {
-  const state = { entries: initial, entriesSaved: initialJournal, excluded: false, writes: 0 };
-  const store = {
-    checkAvailable() {},
-    read: () => state.entries ?? [],
-    write: async (entries, phase) => {
-      if (phase === "register") assert(state.excluded);
-      state.entries = entries;
-      state.writes++;
-    },
-    excludeFromSync: async () => {
-      state.excluded = true;
-    },
-  };
-  const journal = {
-    read: async () => state.entriesSaved,
-    write: async (entries) => {
-      state.entriesSaved = entries;
-    },
-  };
-  return { state, store, journal, adapter: new SettingsRegistration(store, journal) };
-}
+const host = (name, port, token = `fixture-${port}`) => ({
+  name,
+  address: `127.0.0.1:${port}`,
+  connectionToken: token,
+});
+const record = (host, active) => ({ owner: ownership(host), active });
 
-test("registration changes leave other hosts alone", async () => {
-  const { state, adapter } = setup([user]);
-  await adapter.register(pi);
-  await adapter.register(pi);
-  assert.equal(state.writes, 1);
-  const forwarded = { ...pi, address: "127.0.0.1:32123" };
-  await adapter.register(forwarded);
-  assert.deepEqual(state.entries, [user, forwarded]);
-  assert.equal(await adapter.remove(), false);
-  assert.deepEqual(state.entries, [user]);
-  assert.deepEqual(state.entriesSaved, []);
+test("only uniquely identified expired entries are removed; edited and duplicated entries stay", () => {
+  const expired = host("app", 8123);
+  const edited = host("docs", 8124);
+  const copied = host("api", 8125);
+  const active = host("live", 8126);
+  const user = { ...edited, name: "user's docs", extra: true };
+  const current = [expired, user, copied, active, copied];
+  const owners = [
+    record(expired, false),
+    record(edited, false),
+    record(copied, false),
+    record(active, false),
+    record(active, true),
+  ];
+  const plan = planRegistration(current, owners);
+  assert.deepEqual(plan.remove, [0]);
+  assert.deepEqual(plan.entries, [user, copied, active, copied]);
+  assert.equal(plan.preserved, true);
+  assert.equal(current.length, 5);
 });
 
-test("never replace an edited entry carrying the workspace's token", async () => {
-  const edited = { ...pi, name: "Renamed Pi", address: "localhost:3000" };
-  const { state, adapter } = setup([user, edited], [pi]);
-  await assert.rejects(adapter.register(pi), /user-edited/);
-  assert.equal(await adapter.remove(), true);
-  assert.deepEqual(state.entries, [user, edited]);
-  assert.equal(state.writes, 0);
-});
-
-test("migrate previous host labels using the existing secret journal", async () => {
-  assert.equal(PI_HOST_NAME, "pi-vscode-agent");
-  for (const name of ["Pi", "Pi (pi-vscode-agent · 1bcdc12cca)"]) {
-    const legacy = { ...pi, name };
-    const otherPi = { ...user, name: "Pi" };
-    const { state, adapter } = setup([otherPi, legacy], [legacy]);
-    await adapter.register(pi);
-    assert.deepEqual(state.entries, [otherPi, pi]);
-    assert.deepEqual(state.entriesSaved, [pi]);
-  }
-});
-
-test("a shared display name does not make another Pi host ours", async () => {
-  const other = { ...user, name: PI_HOST_NAME };
-  const { state, adapter } = setup([other]);
-  await adapter.register(pi);
-  assert.deepEqual(state.entries, [other, pi]);
-  assert.equal(await adapter.remove(), false);
-  assert.deepEqual(state.entries, [other]);
-});
-
-test("reject another host at the same endpoint and preserve it", async () => {
-  const other = { ...user, address: "ws://localhost:31415/" };
-  const { state, adapter } = setup([other]);
-  await assert.rejects(adapter.register(pi), /another host/);
-  assert.deepEqual(state.entries, [other]);
-});
-
-test("recognize the same host entered as HTTPS or WSS", async () => {
-  const other = { ...user, address: "https://localhost/" };
-  const { state, adapter } = setup([other]);
-  await assert.rejects(adapter.register({ ...pi, address: "wss://127.0.0.1:443" }), /another host/);
-  assert.deepEqual(state.entries, [other]);
-});
-
-test("abort settings write when another writer changes the list during journaling", async () => {
-  const { state, store, journal } = setup([]);
-  const adapter = new SettingsRegistration(store, {
-    ...journal,
-    write: async (owned) => {
-      await journal.write(owned);
-      if (owned.length) state.entries = [user, pi];
-    },
-  });
-  await assert.rejects(adapter.register(pi), /changed in another window/);
-  assert.deepEqual(state.entriesSaved, []);
-  await adapter.remove();
-  assert.deepEqual(state.entries, [user, pi]);
-  assert.equal(state.writes, 0);
-});
-
-test("reject a malformed secret journal rather than guessing ownership", () => {
-  for (const value of ["{", "null", "[null]", JSON.stringify([user])]) {
-    assert.throws(() => readJournal(value), /registration is unreadable/);
-  }
-  assert.deepEqual(readJournal(JSON.stringify([pi])), [pi]);
-});
-
-test("remove a stale journaled registration after reopening", async () => {
-  const { state, adapter } = setup([pi], [pi]);
-  await adapter.remove();
-  assert.equal(state.entries, undefined);
-  assert.deepEqual(state.entriesSaved, []);
-});
-
-test("do not save a token when the settings-sync exclusion fails", async () => {
-  const { state, store, journal } = setup([]);
-  await assert.rejects(
-    new SettingsRegistration(
-      {
-        ...store,
-        excludeFromSync: async () => {
-          throw new Error("sync");
-        },
-      },
-      journal,
-    ).register(pi),
-    /sync/,
+test("labels do not confer ownership; address aliases and reused tokens are rejected", () => {
+  const current = [host("Alpha", 8123)];
+  assert.equal(planRegistration(current, [], host("alpha", 8124)).registration.name, "alpha (2)");
+  assert.throws(
+    () => planRegistration(current, [], { ...host("beta", 8124), address: "ws://localhost:8123/" }),
+    /token or address/,
   );
-  assert.equal(state.writes, 0);
-  assert.deepEqual(state.entriesSaved, []);
+  assert.throws(
+    () => planRegistration(current, [], host("beta", 8124, current[0].connectionToken)),
+    /token or address/,
+  );
+  assert.throws(() => planRegistration(current, [], current[0]), /token or address/);
+});
+
+test("joining an exact, journaled registration retains the existing name", () => {
+  const existing = host("api (2)", 8123);
+  const plan = planRegistration([existing], [record(existing, true)], { ...existing, name: "api" });
+  assert.deepEqual(plan.registration, existing);
+  assert.equal(plan.append, undefined);
+});
+
+test("a malformed journal is not permission to edit User Settings", () => {
+  const entry = ownership(host("api", 8123));
+  assert.deepEqual(readOwner(JSON.stringify(entry)), { ...entry, released: false });
+  for (const bad of ["", "{", "null", JSON.stringify({ ...entry, hash: "truncated" })]) {
+    assert.throws(() => readOwner(bad), /journal is unreadable/);
+  }
 });

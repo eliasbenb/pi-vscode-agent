@@ -1,0 +1,147 @@
+const assert = require("node:assert/strict");
+const fs = require("node:fs/promises");
+const path = require("node:path");
+const { tmpdir } = require("node:os");
+const { pathToFileURL } = require("node:url");
+const { test } = require("node:test");
+const { PROJECT_HOST_ROUTING } = require("#/ahp/protocol");
+const { projectGuard } = require("#/host/guard");
+
+async function project(t) {
+  const dir = await fs.realpath(await fs.mkdtemp(path.join(tmpdir(), "pi-guard-")));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+function connection(guard) {
+  const sent = [];
+  let onMessage;
+  let closed = false;
+  const socket = guard.wrap({
+    send: (message) => sent.push(message),
+    close: () => {
+      closed = true;
+    },
+    onMessage: (handler) => {
+      onMessage = handler;
+    },
+    onClose: () => {},
+  });
+  const received = [];
+  socket.onMessage((message) => received.push(message));
+  return {
+    received,
+    sent,
+    socket,
+    request: (method, params) => onMessage({ jsonrpc: "2.0", id: 1, method, params }),
+    notify: (method, params) => onMessage({ jsonrpc: "2.0", method, params }),
+    closed: () => closed,
+  };
+}
+
+const initialize = (connection, name, clientId = "client-1") =>
+  connection.request("initialize", { clientId, clientInfo: { name } });
+
+test("the native Chat picker uses its selected host when no folder is sent; explicit conflicts are rejected", async (t) => {
+  const root = await project(t);
+  const cwd = pathToFileURL(root).href;
+  const guard = projectGuard(root, true, () => true);
+  const editor = connection(guard);
+  initialize(editor, "vscode-editor-window");
+  for (const workingDirectories of [undefined, [], [cwd]]) {
+    editor.request("createSession", { workingDirectories });
+    assert.deepEqual(editor.received.at(-1).params.workingDirectories, [cwd]);
+  }
+  for (const workingDirectories of [null, [cwd, cwd], [pathToFileURL(path.dirname(root)).href], [cwd + "?other=true"]])
+    editor.request("createSession", { workingDirectories });
+  editor.request("createTerminal", { cwd }); // Session routing doesn't grant new terminal permissions.
+  assert.equal(editor.received.length, 4);
+  assert.equal(editor.sent.length, 5);
+  assert(editor.sent.every(({ error }) => error.code === -32602));
+
+  const resumed = connection(guard);
+  resumed.request("reconnect", { clientId: "client-1" });
+  resumed.request("createSession", {});
+  assert.deepEqual(resumed.received.at(-1).params.workingDirectories, [cwd]);
+});
+
+test("non-picker clients cannot omit the project directory", async (t) => {
+  const root = await project(t);
+  const client = connection(projectGuard(root, true, () => true));
+  initialize(client, "unknown-client");
+  client.request("createSession", {});
+  assert.match(client.sent.at(-1).error.message, /outside this host's project/);
+  assert.equal(client.received.length, 1);
+});
+
+test("Agents uses the selected host and verifies any explicit folder; reconnect must be recognized", async (t) => {
+  const root = await project(t);
+  const dir = path.join(root, "actual project");
+  const alias = path.join(root, "alias");
+  await fs.mkdir(dir);
+  await fs.symlink(dir, alias, process.platform === "win32" ? "junction" : "dir");
+  const cwd = pathToFileURL(dir).href;
+  const guard = projectGuard(dir, true, () => true);
+  const agents = connection(guard);
+  initialize(agents, "vscode-agents-window");
+  for (const workingDirectories of [[cwd, cwd], [pathToFileURL(root).href], [cwd + "?other=true"]]) {
+    agents.request("createSession", { workingDirectories });
+  }
+  assert.equal(agents.sent.length, 3);
+  agents.request("createSession", { workingDirectories: [pathToFileURL(alias).href] });
+  agents.request("createSession", {});
+  assert.deepEqual(agents.received[1].params.workingDirectories, [cwd]);
+  assert.deepEqual(agents.received[2].params.workingDirectories, [cwd]);
+  agents.socket.send({
+    jsonrpc: "2.0",
+    id: 1,
+    result: { protocolVersion: "1.1.0", defaultDirectory: cwd, _meta: { existing: true } },
+  });
+  assert.deepEqual(agents.sent.at(-1).result._meta, { existing: true, [PROJECT_HOST_ROUTING]: true });
+  const other = connection(guard);
+  other.request("reconnect", { clientId: "unrecognized" });
+  other.request("createSession", {});
+  assert(other.sent.at(-1).error);
+  const reconnect = connection(guard);
+  reconnect.request("reconnect", { clientId: "client-1" });
+  reconnect.request("createSession", { workingDirectories: [cwd] });
+  assert.equal(reconnect.received.at(-1).method, "createSession");
+});
+
+test("expired lease and replacement of a path fail closed even on existing connections", async (t) => {
+  const root = await project(t);
+  const dir = path.join(root, "project");
+  await fs.mkdir(dir);
+  let active = true;
+  const guard = projectGuard(dir, false, () => active);
+  const editor = connection(guard);
+  initialize(editor, "vscode-editor-window");
+  active = false;
+  editor.request("ping", {});
+  active = true;
+  await fs.rename(dir, path.join(root, "old"));
+  await fs.mkdir(dir);
+  editor.request("createSession", { workingDirectories: [pathToFileURL(dir).href] });
+  editor.notify("dispatchAction", {});
+  assert.equal(editor.closed(), true);
+  assert.equal(editor.received.length, 1);
+  assert.equal(editor.sent.length, 2);
+  assert.equal(guard.alive(), false);
+});
+
+test("only same-project saved sessions are listed and eligible for hydration", async (t) => {
+  const root = await project(t);
+  const own = pathToFileURL(root).href;
+  const foreign = pathToFileURL(path.dirname(root)).href;
+  const catalogue = {
+    findSessionFile: async (id) => id,
+    list: async (_limit, cursor) =>
+      cursor === undefined
+        ? { items: [{ workingDirectories: [foreign] }], nextCursor: "page2" }
+        : { items: [{ workingDirectories: [own] }] },
+  };
+  projectGuard(root, false, () => true).scopeCatalogue(catalogue, (id) => (id === "mine" ? root : path.dirname(root)));
+  assert.equal(await catalogue.findSessionFile("mine"), "mine");
+  assert.equal(await catalogue.findSessionFile("shared-profile-neighbor"), undefined);
+  assert.deepEqual(await catalogue.list(), { items: [{ workingDirectories: [own] }] });
+});

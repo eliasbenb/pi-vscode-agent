@@ -4,9 +4,12 @@ const path = require("node:path");
 const { pathToFileURL } = require("node:url");
 const { WebSocketServer } = require("ws");
 const { AHP_VERSION } = require("#/host/versions");
+const { PROJECT_HOST_ROUTING } = require("#/ahp/protocol");
 
 const { token, host, port } = JSON.parse(readFileSync(path.join(process.env.PI_AHP_DIR, "settings.json"), "utf8"));
 if (process.argv.some((arg) => arg.includes(token))) throw new Error("Token must not be in argv");
+if (port < 1 || port > 65535) throw new Error("The settings file must contain a valid port");
+const listenPort = Number(process.argv[process.argv.indexOf("--port") + 1]);
 writeFileSync(path.join(process.env.PI_AHP_DIR, "profile-path"), process.env.PI_CODING_AGENT_DIR ?? "");
 const server = createServer((_req, res) => res.writeHead(426).end());
 const ws = new WebSocketServer({ noServer: true });
@@ -52,6 +55,7 @@ server.on("upgrade", (req, socket, head) => {
           result: {
             serverInfo: { name: "pi-ahp", version: AHP_VERSION },
             protocolVersion: "1.1.0",
+            _meta: process.env.PI_TEST_BARE_HOST ? {} : { [PROJECT_HOST_ROUTING]: true },
             defaultDirectory: pathToFileURL(process.cwd()).href,
             snapshots: [{ resource: "ahp-root://", state: { agents: [{ models: [{}] }] } }],
           },
@@ -60,7 +64,9 @@ server.on("upgrade", (req, socket, head) => {
     });
   });
 });
-server.listen(port, host, () => process.stderr.write(`pi-ahp listening on ws://${host}:${port}?token=${token}\n`));
+server.listen(listenPort, host, () =>
+  process.stderr.write(`pi-ahp listening on ws://${host}:${server.address().port}?token=${token}\n`),
+);
 process.once("SIGTERM", () => {
   for (const client of ws.clients) client.terminate();
   ws.close();

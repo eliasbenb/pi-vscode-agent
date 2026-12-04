@@ -10,7 +10,7 @@ export async function chooseLogin(providers: LoginProvider[]) {
   const choice = await vscode.window.showQuickPick(items, {
     title: "Sign in to Pi",
     matchOnDescription: true,
-    placeHolder: providers.length ? "Choose a provider" : "No providers listed. Use Pi's /login picker.",
+    placeHolder: providers.length ? "Choose a provider" : "No providers found. Sign in from the Pi terminal.",
   });
   if (!choice) return;
   const provider = choice.provider;

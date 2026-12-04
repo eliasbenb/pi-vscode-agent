@@ -1,14 +1,13 @@
-import { createHash, randomBytes } from "node:crypto";
-import { mkdir, rm } from "node:fs/promises";
-import { join } from "node:path";
+import { mkdir, realpath } from "node:fs/promises";
+import { basename } from "node:path";
 import * as vscode from "vscode";
-import { DEFAULT_PORT, LOOPBACK, PiError, PortInUse, validToken } from "#/common";
+import { LOOPBACK, PiError, PortInUse } from "#/common";
 import { AGENTS_HOSTS_KEY } from "#/connection/agents-window";
-import { directEndpoint, FORWARDING_SETTING, type EditorEndpoint } from "#/connection/forwarding";
-import { ENABLED_KEY, HOSTS_KEY, matches, PI_HOST_NAME, SYNC_KEY, type Host } from "#/connection/registration";
+import { FORWARDING_SETTING, type EditorEndpoint } from "#/connection/forwarding";
+import { type Host } from "#/connection/registration";
 import { HostLifecycle } from "#/host/lifecycle";
-import { PI_AGENT_NAME } from "#/host/preload";
-import { findNode, Runtime, selectAgentDirectory, type RunningHost } from "#/host/runtime";
+import { assertRuntimeIdle, Project, type HostLease } from "#/host/project";
+import { findNode, Runtime, selectAgentDirectory } from "#/host/runtime";
 import { AHP_VERSION, PI_VERSION } from "#/host/versions";
 import { confirmSessionDeletion, setupAgentsWindow } from "#/vscode/connection-ui";
 import { chooseLogin } from "#/vscode/login";
@@ -16,30 +15,24 @@ import {
   askForwardedPort,
   askPort,
   checkForwarding,
+  editorEndpoint,
   ForwardingUnavailable,
-  resolveEditorEndpoint,
+  type ForwardingPreference,
 } from "#/vscode/ports";
-import {
-  chatRegistration,
-  checkChat,
-  checkTrust,
-  DISABLE_AI_KEY,
-  hostListExcludedFromSync,
-  userArray,
-} from "#/vscode/settings";
-import { hasFolder, readPreferences, selectFolder, type Preferences } from "#/vscode/workspace";
+import { checkChat, DesktopSettings } from "#/vscode/settings";
+import { checkTrust, hasFolder, readPreferences, selectFolder, type Preferences } from "#/vscode/workspace";
 
 const GUIDE = "https://github.com/eliasbenb/pi-vscode-agent#get-started";
 const PREFERENCES = "pi.connection";
 const RUNTIME_LABEL = `pi-ahp ${AHP_VERSION} / Pi ${PI_VERSION}`;
-const WATCHED_SETTINGS = [HOSTS_KEY, ENABLED_KEY, SYNC_KEY, FORWARDING_SETTING, DISABLE_AI_KEY];
-type ForwardingPreference = "saved" | "automatic" | "manual";
 type ConnectMode = "setup" | "restore" | "restart" | "update";
 
 interface Connection {
   folder: vscode.WorkspaceFolder;
   scope: HostLifecycle;
-  host: RunningHost;
+  host: HostLease;
+  settings: DesktopSettings;
+  project: Project;
   endpoint: EditorEndpoint;
   registration: Host;
 }
@@ -50,9 +43,6 @@ function agentDirectory() {
 
 class PiExtension {
   private readonly runtime: Runtime;
-  private readonly registration: ReturnType<typeof chatRegistration>;
-  private readonly tokenKey: string;
-  private readonly stateDirectory: string;
   private readonly output = vscode.window.createOutputChannel("Pi Agent");
   private readonly lifetime = new AbortController();
   private queue = Promise.resolve();
@@ -62,27 +52,11 @@ class PiExtension {
 
   constructor(private readonly context: vscode.ExtensionContext) {
     this.runtime = new Runtime(context.globalStorageUri.fsPath);
-    const workspace = vscode.workspace.workspaceFile ?? vscode.workspace.workspaceFolders?.[0]?.uri;
-    const id = createHash("sha256")
-      .update(workspace?.toString() ?? "empty-window")
-      .digest("hex")
-      .slice(0, 20);
-    this.tokenKey = `token:${id}`;
-    this.stateDirectory = join(context.storageUri?.fsPath ?? join(this.runtime.storage, id), "ahp");
     this.saved = readPreferences(context.workspaceState.get(PREFERENCES));
-    this.registration = chatRegistration(context.secrets, `registration:${id}`, () => {
-      this.lifetime.signal.throwIfAborted();
-      if (!this.scope) throw new PiError("Pi is no longer running in this window.");
-      this.scope.signal.throwIfAborted();
-      checkForwarding();
-    });
   }
 
   private get environmentLabel() {
     return `${vscode.env.remoteName ?? "local"} (${process.platform}/${process.arch})`;
-  }
-  private get listenerPort() {
-    return this.saved.listenerPort ?? DEFAULT_PORT;
   }
 
   private async save(change: Preferences) {
@@ -108,22 +82,28 @@ class PiExtension {
       command("remove", () => this.remove()),
       vscode.workspace.onDidChangeWorkspaceFolders(() => this.onWorkspaceChange()),
       vscode.workspace.onDidChangeConfiguration((event) => {
-        if (WATCHED_SETTINGS.some((key) => event.affectsConfiguration(key)))
-          this.onSettingsChange(event.affectsConfiguration(SYNC_KEY));
+        const current = this.connection;
+        if (current && event.affectsConfiguration(FORWARDING_SETTING)) {
+          try {
+            checkForwarding();
+          } catch (error) {
+            this.invalidate(current.scope, error);
+          }
+        }
       }),
     );
     if (!vscode.workspace.workspaceFolders?.length || !vscode.workspace.isTrusted) return;
     if (this.saved.active) void this.enqueue(() => this.connect("restore"));
-    else
-      this.notice(
-        vscode.window.showInformationMessage(
-          "Set up Pi in native Chat (experimental VS Code integration)?",
-          "Set up Pi",
-        ),
-        {
-          "Set up Pi": () => vscode.commands.executeCommand("piAgent.setup"),
-        },
-      );
+    else {
+      // A profile that already consented can clean up entries from a crashed project
+      // without starting Pi or asking an unrelated project to install it.
+      void DesktopSettings.open(this.context.globalState, false)
+        .then((settings) => settings.remove())
+        .catch(() => {});
+      this.notice(vscode.window.showInformationMessage("Use Pi in Chat?", "Set up Pi"), {
+        "Set up Pi": () => vscode.commands.executeCommand("piAgent.setup"),
+      });
+    }
   }
 
   private enqueue(run: () => Promise<void>) {
@@ -145,8 +125,7 @@ class PiExtension {
 
   private report(error: unknown) {
     if (this.lifetime.signal.aborted) return;
-    const message =
-      error instanceof PiError ? error.message : "This operation failed. Run Pi: Show Diagnostics for details.";
+    const message = error instanceof PiError ? error.message : "Something went wrong. Try Pi: Show Diagnostics.";
     this.output.appendLine(message);
     this.notice(
       vscode.window.showErrorMessage(
@@ -173,77 +152,22 @@ class PiExtension {
     if (connection && !hasFolder(connection.folder)) {
       this.invalidate(
         connection.scope,
-        new PiError("The selected Pi folder was removed. Restart Pi to select a different workspace folder."),
+        new PiError("Pi's folder was removed. Run Pi: Restart Host to choose another one."),
       );
     }
-  }
-
-  private onSettingsChange(syncChanged: boolean) {
-    const connection = this.connection;
-    if (!connection && (!syncChanged || !this.saved.agentsAddress)) return;
-    try {
-      if (syncChanged && this.saved.agentsAddress && !hostListExcludedFromSync(AGENTS_HOSTS_KEY)) {
-        void vscode.window.showWarningMessage(
-          "Settings Sync may now copy your Agents token. Exclude the Agents host list again or remove Pi from Agents.",
-        );
-      }
-      if (connection) this.assertRegistration(connection.registration);
-    } catch (error) {
-      if (connection) this.invalidate(connection.scope, error);
-      else this.report(error);
-    }
-  }
-
-  private assertRegistration(host: Host) {
-    checkChat();
-    checkForwarding();
-    if (!hostListExcludedFromSync(HOSTS_KEY))
-      throw new PiError(
-        "The Chat host Settings Sync exclusion was removed. Pi disconnected; run Pi: Restart Host to restore it.",
-      );
-    if (!userArray(HOSTS_KEY).some((entry) => matches(entry, host)))
-      throw new PiError("The Pi entry in User Settings changed. Check it before restarting Pi.");
   }
 
   private invalidate(scope: HostLifecycle, error: unknown) {
-    if (this.scope !== scope) return;
+    if (this.scope !== scope || scope.signal.aborted) return;
     this.report(error);
-    void this.disconnect(scope).catch((error: unknown) => this.report(error));
+    void this.disconnect(scope).catch((failure: unknown) => this.report(failure));
   }
 
-  private async getScope() {
-    this.lifetime.signal.throwIfAborted();
-    if (this.scope?.signal.aborted) await this.disconnect(this.scope);
-    this.lifetime.signal.throwIfAborted();
-    if (this.scope) return this.scope;
-    const scope = new HostLifecycle(
-      this.runtime,
-      () => this.unregister(),
-      (error) => this.invalidate(scope, error),
-    );
-    this.scope = scope; // Let deactivate find the scope while it waits for the lock.
-    try {
-      await scope.acquire();
-    } catch (error) {
-      await this.disconnect(scope);
-      throw error;
-    }
-    return scope;
-  }
-
-  private async unregister() {
-    if ((await this.registration.remove()) && !this.lifetime.signal.aborted) {
-      void vscode.window.showWarningMessage(
-        "An edited Pi entry was preserved. Review chat.workspaceRemoteAgentHosts in User Settings.",
-      );
-    }
-  }
-
-  private async disconnect(scope = this.scope, finalize?: () => Promise<void>) {
+  private async disconnect(scope = this.scope, forget = false) {
     if (!scope) return;
     if (this.connection?.scope === scope) this.connection = undefined;
     try {
-      await scope.close(finalize);
+      await scope.close(forget);
     } finally {
       if (this.scope === scope) this.scope = undefined;
     }
@@ -252,13 +176,13 @@ class PiExtension {
   private async consent() {
     if (this.saved.consent) return true;
     const choice = await vscode.window.showWarningMessage(
-      "Allow Pi to register in experimental native Chat?",
+      "Add Pi to Chat?",
       {
         modal: true,
         detail:
-          "VS Code saves the token in plaintext User Settings. Pi excludes the Chat host list from Settings Sync, but the setting still affects other windows. VS Code may send GitHub credentials to listed hosts. Keep the port private. Chat approval prompts do not control Pi's tools.",
+          "Pi will open User Settings to add this host. VS Code saves the connection token there in plain text and makes the host available in other windows. Pi keeps the list out of Settings Sync.\n\nKeep the port private: VS Code may send GitHub credentials to listed hosts. Chat's approval prompts don't control Pi's tools.",
       },
-      "Allow in User Settings",
+      "Add to Chat",
     );
     if (!choice) return false;
     this.lifetime.signal.throwIfAborted();
@@ -266,149 +190,191 @@ class PiExtension {
     return true;
   }
 
-  private async connect(mode: ConnectMode, forwarding: ForwardingPreference = "saved", port = this.listenerPort) {
+  private async connect(mode: ConnectMode, forwarding: ForwardingPreference = "saved", port = this.saved.listenerPort) {
     checkChat();
     checkForwarding();
     if (mode === "setup" && this.connection) {
-      this.assertRegistration(this.connection.registration);
-      this.showReady(this.connection.host.health.modelCount);
+      await this.connection.settings.assertCurrent(this.connection.registration);
+      this.showReady(this.connection);
       return;
     }
     const signal = this.lifetime.signal;
     const folder = await selectFolder(this.saved.folder, mode !== "restore");
     if (!folder) return;
+    const project = await Project.open(this.runtime, folder.uri.fsPath);
+    if (mode === "restore" && this.saved.project && project.id !== this.saved.project)
+      throw new PiError("This folder now points somewhere else. Run Pi: Set up Pi to choose it again.");
     const profile = agentDirectory();
-    const previous = port === this.listenerPort ? (this.saved.manualEditorPort ?? this.saved.editorPort) : undefined;
-    let manual = forwarding === "saved" && port === this.listenerPort ? this.saved.manualEditorPort : undefined;
-    if (forwarding === "manual") {
-      manual = await askForwardedPort(port, previous, signal);
-      if (!manual) return;
-    }
-    signal.throwIfAborted();
+    const remote = Boolean(vscode.env.remoteName);
+    const current = this.connection;
+    const currentPort =
+      current?.project.id === project.id && (port === undefined || port === current.host.port)
+        ? current.host.port
+        : undefined;
+    const manualPreflight =
+      forwarding === "manual" && currentPort
+        ? await askForwardedPort(currentPort, this.saved.manualEditorPort, signal)
+        : undefined;
+    if (forwarding === "manual" && currentPort && !manualPreflight) return;
     await mkdir(this.runtime.storage, { recursive: true, mode: 0o700 });
     const node = await findNode(this.runtime.storage, signal);
     const install = !(await this.runtime.installed()) || mode === "update";
     if (
       install &&
       !(await vscode.window.showInformationMessage(
-        `Install ${RUNTIME_LABEL} in ${this.environmentLabel}?`,
+        `${mode === "update" ? "Reinstall" : "Install"} Pi in ${vscode.env.remoteName ?? "this environment"}?`,
         {
           modal: true,
-          detail: `Node: ${node.version} (${node.node})\nScope: ${this.runtime.directory}\nProject: ${folder.uri.fsPath}\n\nNo project or container configuration files will change.`,
+          detail: `${RUNTIME_LABEL}\nInstall in: ${this.runtime.directory}\n\n${mode === "update" ? "Close or disconnect the other Pi windows before reinstalling." : "Other projects in this environment share this install."}`,
         },
-        "Install",
+        mode === "update" ? "Reinstall" : "Install",
       ))
     )
       return;
     if (!(await this.consent())) return;
-    signal.throwIfAborted();
-    const scope = await this.getScope();
-    let committed = false;
+    const settings = await DesktopSettings.open(this.context.globalState, mode !== "restore");
+    const checkWorkspace = async (signal: AbortSignal) => {
+      signal.throwIfAborted();
+      checkChat();
+      checkForwarding();
+      await this.assertProjectFolder(folder, project);
+    };
+    await checkWorkspace(signal);
+    if (install && !(await this.install(node.node, mode === "update"))) return;
+    await this.disconnect();
+    const scope = new HostLifecycle();
+    this.scope = scope;
     try {
-      // Another window could uninstall Pi while the prompt was open.
-      const installed = await this.runtime.installed();
-      if (!installed && !install)
-        throw new PiError("The runtime was removed by another window. Run Pi: Set up Pi to reinstall it.");
-      const checkWorkspace = () => {
-        checkChat();
-        checkForwarding();
-        if (!hasFolder(folder))
-          throw new PiError("The selected project folder is no longer open. Restart Pi to select another folder.");
-      };
-      const clearConnection = () => {
-        checkWorkspace();
-        if (this.connection?.scope === scope) this.connection = undefined;
-      };
-      checkWorkspace();
-      if (!installed || mode === "update") {
-        if (!(await this.install(node.node, scope, clearConnection))) return;
-      } else {
-        clearConnection();
-        await scope.stopHost();
-      }
-      const token = await scope.run(async (signal) => {
-        const existing = await this.context.secrets.get(this.tokenKey);
-        signal.throwIfAborted();
-        if (existing !== undefined) {
-          if (!validToken(existing))
-            throw new PiError("Pi's stored connection token is invalid. Remove Pi and set it up again.");
-          return existing;
-        }
-        const generated = randomBytes(32).toString("base64url");
-        await this.context.secrets.store(this.tokenKey, generated);
-        return generated;
-      });
       const host = await vscode.window.withProgress(
-        { location: vscode.ProgressLocation.Notification, title: "Starting Pi and checking AHP readiness" },
-        () => {
-          checkWorkspace();
-          return scope.start({
-            node: node.node,
-            cli: this.runtime.hostCli,
-            cwd: folder.uri.fsPath,
-            stateDir: this.stateDirectory,
-            agentDirectory: profile,
-            port,
-            token,
-          });
-        },
+        { location: vscode.ProgressLocation.Notification, title: "Connecting to Pi…" },
+        () =>
+          scope.run(async (signal) => {
+            await checkWorkspace(signal);
+            return (scope.lease = await project.connect({
+              node: node.node,
+              preload: this.context.asAbsolutePath("dist/host-preload.mjs"),
+              profile,
+              port,
+              remote,
+              signal,
+              onFailure: (error) => this.invalidate(scope, error),
+            }));
+          }),
       );
-      const resolved = await resolveEditorEndpoint(port, manual, scope.signal);
-      if (!resolved && mode === "restore")
-        throw new ForwardingUnavailable(
-          `VS Code couldn't restore a private forward for port ${port}. Configure it or run Pi: Restart Host.`,
-        );
-      const fallback = resolved ? undefined : await askForwardedPort(port, previous, scope.signal);
-      const endpoint = resolved ?? (fallback === undefined ? undefined : directEndpoint(fallback, "manual"));
+      const endpoint = await editorEndpoint(
+        host.port,
+        {
+          preference: forwarding,
+          manual: host.port === currentPort ? manualPreflight : undefined,
+          saved: this.saved.manualListenerPort === host.port ? this.saved.manualEditorPort : undefined,
+          restore: mode === "restore",
+        },
+        scope.signal,
+      );
       if (!endpoint) return;
-      const registration = { name: PI_HOST_NAME, address: endpoint.address, connectionToken: token };
-      await scope.run(async (signal) => {
-        if (!hasFolder(folder))
-          throw new PiError("The selected project folder was removed. Restart Pi before registering Pi.");
-        checkForwarding();
-        await this.registration.register(registration);
+      let monitor: ReturnType<typeof setInterval> | undefined;
+      scope.unregister = async () => {
+        clearInterval(monitor);
+        if ((await settings.remove()) && !signal.aborted)
+          void vscode.window.showWarningMessage("Pi left an edited or duplicate entry in User Settings.");
+      };
+      const registration = await scope.run(async (signal) => {
+        await checkWorkspace(signal);
+        const registration = await settings.register(
+          {
+            name: basename(project.cwd).trim() || folder.name || "Project",
+            address: endpoint.address,
+            connectionToken: host.token,
+          },
+          signal,
+        );
         signal.throwIfAborted();
-        this.assertRegistration(registration);
         await this.save({
           active: true,
           folder: folder.uri.toString(),
+          project: project.id,
           listenerPort: port,
-          editorPort: undefined,
           manualEditorPort: endpoint.method === "manual" ? endpoint.port : undefined,
+          manualListenerPort: endpoint.method === "manual" ? host.port : undefined,
         });
+        return registration;
       });
+      await checkWorkspace(scope.signal);
       scope.signal.throwIfAborted();
-      if (!hasFolder(folder))
-        throw new PiError("The selected project folder was removed. Restart Pi to select another folder.");
-      this.assertRegistration(registration);
-      this.connection = { scope, folder, host, endpoint, registration };
-      committed = true;
+      const ready = { scope, folder, project, host, endpoint, registration, settings };
+      this.connection = ready;
+      monitor = this.watchConnection(ready, checkWorkspace);
       this.output.appendLine(
-        `Pi ready in ${this.environmentLabel}: ${folder.uri.fsPath}\nListener: ${LOOPBACK}:${port}; editor: ${endpoint.address} (${endpoint.method}); ${host.health.modelCount} model(s).`,
+        `Pi ${host.reused ? "reused" : "started"} in ${this.environmentLabel}: ${project.cwd}\nListener: ${LOOPBACK}:${host.port}; editor: ${endpoint.address} (${endpoint.method}); ${host.health.modelCount} model(s).`,
       );
-      if (this.saved.agentsAddress && this.saved.agentsAddress !== endpoint.address) {
+      if (host.reused && mode === "restart")
+        void vscode.window.showInformationMessage("Another window is using this host, so Pi left it running.");
+      if (this.saved.agentsAddress && this.saved.agentsAddress !== endpoint.address)
         void vscode.window.showWarningMessage(
-          "Pi's address changed. If you use Agents, remove the old host there and run Pi: Set up Agents Window again.",
+          "Pi's address changed. Remove the old entry in Agents and run Pi: Set up Agents Window again.",
         );
-      }
-      if (mode !== "restore" || host.health.modelCount === 0) this.showReady(host.health.modelCount);
+      if (mode !== "restore" || host.health.modelCount === 0) this.showReady(ready);
     } finally {
-      if (!committed && this.connection?.scope !== scope) await this.disconnect(scope);
+      if (this.connection?.scope !== scope) await this.disconnect(scope);
     }
   }
 
-  private install(node: string, scope: HostLifecycle, beforeReplace: () => void) {
+  private watchConnection(
+    { scope, settings, registration }: Connection,
+    checkWorkspace: (signal: AbortSignal) => Promise<void>,
+  ) {
+    let pending = false;
+    let warnedAboutSync = false;
+    const timer = setInterval(() => {
+      if (pending || scope.signal.aborted) return;
+      pending = true;
+      void scope
+        .run(async (signal) => {
+          await checkWorkspace(signal);
+          await settings.renew(registration, signal);
+          const unsafe = Boolean(this.saved.agentsAddress && !(await settings.isExcluded(AGENTS_HOSTS_KEY)));
+          if (unsafe && !warnedAboutSync) {
+            void vscode.window.showWarningMessage(
+              "Settings Sync may copy your Agents token. Run Pi: Set up Agents Window or remove the entry in Agents.",
+            );
+          }
+          warnedAboutSync = unsafe;
+        })
+        .catch((error: unknown) => this.invalidate(scope, error))
+        .finally(() => {
+          pending = false;
+        });
+    }, 4_000);
+    return timer.unref();
+  }
+
+  private install(node: string, replace: boolean) {
     return vscode.window.withProgress(
-      { location: vscode.ProgressLocation.Notification, title: "Installing the pinned Pi runtime", cancellable: true },
+      { location: vscode.ProgressLocation.Notification, title: "Installing Pi…", cancellable: true },
       async (_progress, cancellation) => {
         const cancel = new AbortController();
         const subscription = cancellation.onCancellationRequested(() => cancel.abort());
         if (cancellation.isCancellationRequested) cancel.abort();
+        const signal = AbortSignal.any([this.lifetime.signal, cancel.signal]);
         try {
-          await scope.install(node, cancel.signal, beforeReplace);
+          signal.throwIfAborted();
+          await this.runtime.withInstallation(signal, async (signal) => {
+            if (!replace && (await this.runtime.installed())) return;
+            if (!replace) await assertRuntimeIdle(this.runtime.storage, signal);
+            await this.runtime.install(
+              node,
+              signal,
+              replace
+                ? async () => {
+                    await this.disconnect();
+                    await assertRuntimeIdle(this.runtime.storage, signal);
+                  }
+                : undefined,
+            );
+          });
           return true;
         } catch (error) {
-          if (!cancel.signal.aborted || scope.signal.aborted) throw error;
+          if (!cancel.signal.aborted || this.lifetime.signal.aborted) throw error;
           return false;
         } finally {
           subscription.dispose();
@@ -417,12 +383,12 @@ class PiExtension {
     );
   }
 
-  private showReady(modelCount: number) {
+  private showReady(connection: Connection) {
     const open = () => vscode.commands.executeCommand("workbench.action.chat.open");
-    if (modelCount === 0) {
+    if (connection.host.health.modelCount === 0) {
       this.notice(
         vscode.window.showWarningMessage(
-          "Pi found no models. Sign in or set the provider's environment variables. Then run Pi: Restart Host.",
+          "No models are available. Sign in to Pi, then run Pi: Restart Host.",
           "Sign in to Pi",
           "Open Chat",
         ),
@@ -434,7 +400,7 @@ class PiExtension {
     } else {
       this.notice(
         vscode.window.showInformationMessage(
-          `Pi registered. Select ${PI_AGENT_NAME} [${PI_HOST_NAME}] in Chat's agent/session picker.`,
+          `Select Pi [${connection.registration.name}] in the Chat agent picker to work in ${connection.project.cwd}.`,
           "Open Chat",
           "Set up Agents Window",
         ),
@@ -446,10 +412,15 @@ class PiExtension {
     }
   }
 
+  private async assertProjectFolder(folder: vscode.WorkspaceFolder, project: Project) {
+    if (!hasFolder(folder) || (await realpath(folder.uri.fsPath).catch(() => undefined)) !== project.cwd)
+      throw new PiError("Pi's folder changed. Run Pi: Restart Host to pick it again.");
+  }
+
   private connectionUI() {
     const current = this.connection;
-    if (!current) throw new PiError("Connect the managed Pi host for this workspace first.");
-    const { folder, host, scope, registration } = current;
+    if (!current) throw new PiError("Run Pi: Set up Pi in this window first.");
+    const { folder, project, host, scope, registration, settings } = current;
     return {
       folder,
       registration,
@@ -459,10 +430,14 @@ class PiExtension {
         directory: host.health.defaultDirectory,
         signal: scope.signal,
       },
-      assertCurrent: () => {
+      settings,
+      assertCurrent: async () => {
         if (current !== this.connection || scope.signal.aborted || !hasFolder(folder))
           throw new PiError("The Pi host changed. Restart Pi and try again.");
-        this.assertRegistration(registration);
+        checkForwarding();
+        await this.assertProjectFolder(folder, project);
+        await settings.assertCurrent(registration);
+        scope.signal.throwIfAborted();
       },
     };
   }
@@ -490,7 +465,7 @@ class PiExtension {
     if (!login) return;
     signal.throwIfAborted();
     checkTrust();
-    if (!hasFolder(folder)) throw new PiError("The project folder was closed. Open it again before signing in.");
+    if (!hasFolder(folder)) throw new PiError("Reopen the project folder to sign in.");
     vscode.window
       .createTerminal({
         name: "Pi Login",
@@ -512,7 +487,8 @@ class PiExtension {
     const port = await askPort(
       {
         title: "Pi listener port",
-        value: String(this.listenerPort),
+        value: (this.connection?.host.port ?? this.saved.listenerPort)?.toString(),
+        prompt: "Enter a port only if you need a fixed one.",
       },
       this.lifetime.signal,
     );
@@ -522,15 +498,15 @@ class PiExtension {
   private async changeForwarding() {
     checkTrust();
     if (!vscode.env.remoteName) {
-      void vscode.window.showInformationMessage("Pi connects directly in a local workspace. No forwarding is needed.");
+      void vscode.window.showInformationMessage("This workspace is local. Pi doesn't need port forwarding.");
       return;
     }
     const choice = await vscode.window.showQuickPick(
       [
         { label: "Automatic (recommended)", mode: "automatic" as const },
-        { label: "Enter a forwarded port manually", mode: "manual" as const },
+        { label: "Enter a port yourself", mode: "manual" as const },
       ],
-      { title: "Pi editor port forwarding" },
+      { title: "Port forwarding for Pi" },
     );
     if (choice) await this.connect("restart", choice.mode);
   }
@@ -542,12 +518,12 @@ class PiExtension {
         `Environment: VS Code ${vscode.version}, ${this.environmentLabel}, trusted: ${vscode.workspace.isTrusted}.`,
         `Managed runtime: ${(await this.runtime.installed()) ? RUNTIME_LABEL : "not installed"}. Storage: ${this.runtime.storage}`,
         current
-          ? `Project: ${current.folder.uri.fsPath}\nListener: ${LOOPBACK}:${current.host.port}. Chat host: ${current.registration.address} (${current.endpoint.method}).`
+          ? `Project: ${current.folder.uri.fsPath}\nListener: ${LOOPBACK}:${current.host.port}. Chat host: ${current.registration.name} at ${current.registration.address} (${current.endpoint.method}).`
           : "No active managed Chat registration.",
         this.saved.agentsAddress
           ? `Last address copied for Agents: ${this.saved.agentsAddress}. Verify the entry in the Agents window.`
           : "To use this host in Agents, run Pi: Set up Agents Window.",
-        "Pi checks the workspace listener, not the forwarded port. If Pi is missing in Chat, check the Ports view and restart Pi. Run pwd in a read-only session before editing files.",
+        "The agent picker selects the host's project when no folder is sent. The host rejects a conflicting folder. Pi checks the workspace listener, not the forwarded port.",
       ].join("\n"),
     );
     this.output.show(true);
@@ -560,20 +536,30 @@ class PiExtension {
       {
         modal: true,
         detail:
-          "This removes the Chat entry unless you edited it. Remove any Agents entry in the Agents window. Your Pi login and sessions stay. Settings Sync exclusions are unchanged.",
+          "Your login and sessions stay. Other windows can keep using Pi. When the last window disconnects, Pi removes its Chat entry unless you edited it. Remove any Agents entry yourself.",
       },
       "Disconnect",
       "Disconnect and Uninstall Runtime",
     );
     if (!choice) return;
-    const scope = await this.getScope();
-    await this.disconnect(scope, async () => {
-      await this.save({ active: false, consent: false, editorPort: undefined, manualEditorPort: undefined });
-      await rm(join(this.stateDirectory, "settings.json"), { force: true });
-      await this.context.secrets.delete(this.tokenKey);
-      if (choice === "Disconnect and Uninstall Runtime") await this.runtime.uninstall();
-      this.output.appendLine("Pi disconnected.");
-    });
+    await this.save({ active: false, consent: false, manualEditorPort: undefined, manualListenerPort: undefined });
+    if (this.scope) await this.disconnect(this.scope, true);
+    else {
+      const folder = vscode.workspace.workspaceFolders?.find((item) => item.uri.toString() === this.saved.folder);
+      if (folder && this.saved.project) {
+        const project = await Project.open(this.runtime, folder.uri.fsPath);
+        if (project.id === this.saved.project) await project.forget(this.lifetime.signal);
+      }
+      const settings = await DesktopSettings.open(this.context.globalState, false).catch(() => undefined);
+      await settings?.remove();
+    }
+    if (choice === "Disconnect and Uninstall Runtime") {
+      await this.runtime.withInstallation(this.lifetime.signal, async (signal) => {
+        await assertRuntimeIdle(this.runtime.storage, signal);
+        await this.runtime.uninstall();
+      });
+    }
+    this.output.appendLine("Pi disconnected in this window.");
   }
 
   async deactivate() {

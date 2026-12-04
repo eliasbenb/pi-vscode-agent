@@ -8,6 +8,7 @@ import {
 } from "#/connection/forwarding";
 
 export class ForwardingUnavailable extends PiError {}
+export type ForwardingPreference = "saved" | "automatic" | "manual";
 
 export function checkForwarding() {
   if (vscode.env.remoteName) {
@@ -37,19 +38,17 @@ export async function askPort(options: vscode.InputBoxOptions, signal: AbortSign
 export function askForwardedPort(port: number, previous: number | undefined, signal: AbortSignal) {
   return askPort(
     {
-      title: `Forward Pi's workspace port ${port}`,
-      prompt: `Use Ports: Forward a Port for ${port}. Keep it Private and on localhost. Enter the port shown in Forwarded Address.`,
+      title: `Pi port ${port}`,
+      prompt: `Forward port ${port} in the Ports view, keep it private, then enter the port shown in Forwarded Address.`,
       value: previous?.toString(),
     },
     signal,
   );
 }
 
-export async function resolveEditorEndpoint(port: number, manualPort: number | undefined, signal: AbortSignal) {
-  if (!vscode.env.remoteName) return directEndpoint(port, "direct");
-  if (manualPort) return directEndpoint(manualPort, "manual");
+async function forward(port: number, signal: AbortSignal) {
   return vscode.window.withProgress(
-    { location: vscode.ProgressLocation.Notification, title: "Resolving Pi's editor port" },
+    { location: vscode.ProgressLocation.Notification, title: "Forwarding Pi's port…" },
     () => {
       checkForwarding();
       return resolveForwardedEndpoint(
@@ -59,4 +58,30 @@ export async function resolveEditorEndpoint(port: number, manualPort: number | u
       );
     },
   );
+}
+
+export async function editorEndpoint(
+  port: number,
+  options: {
+    preference: ForwardingPreference;
+    saved?: number;
+    manual?: number;
+    restore: boolean;
+  },
+  signal: AbortSignal,
+) {
+  if (!vscode.env.remoteName) return directEndpoint(port, "direct");
+  if (options.preference === "manual") {
+    const selected = options.manual ?? (await askForwardedPort(port, options.saved, signal));
+    return selected ? directEndpoint(selected, "manual") : undefined;
+  }
+  if (options.preference === "saved" && options.saved) return directEndpoint(options.saved, "manual");
+  const endpoint = await forward(port, signal);
+  if (endpoint) return endpoint;
+  if (options.restore)
+    throw new ForwardingUnavailable(
+      `VS Code couldn't restore a private forward for port ${port}. Try Pi: Configure Port Forwarding.`,
+    );
+  const selected = await askForwardedPort(port, options.saved, signal);
+  return selected ? directEndpoint(selected, "manual") : undefined;
 }
