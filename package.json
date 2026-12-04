@@ -1,7 +1,7 @@
 {
   "name": "pi-vscode-agent",
   "displayName": "Pi Agent",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "Run Pi in VS Code's native Chat and Agents window using a remote agent host.",
   "categories": [
     "AI",
