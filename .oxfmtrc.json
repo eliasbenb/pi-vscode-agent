@@ -11,8 +11,8 @@
     "sortScripts": true
   },
   "ignorePatterns": [
-    ".release-please-manifest.json",
     "**/.mise/locks/**",
+    "**/.release-please-manifest.json",
     "**/aube-lock.yaml",
     "**/mise.lock",
     "**/mise/locks/**",
