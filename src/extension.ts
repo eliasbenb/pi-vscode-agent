@@ -492,7 +492,12 @@ class PiExtension {
       },
       this.lifetime.signal,
     );
-    if (port && port !== this.connection?.host.port) await this.connect("restart", "saved", port);
+    if (port === undefined) return;
+    if (port === this.connection?.host.port) {
+      if (port !== this.saved.listenerPort) await this.save({ listenerPort: port });
+      return;
+    }
+    await this.connect("restart", "saved", port);
   }
 
   private async changeForwarding() {

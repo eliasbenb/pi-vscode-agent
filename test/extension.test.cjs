@@ -117,7 +117,7 @@ test("Agents reuses the running host after a cancelled port change", async (t) =
   });
   t.mock.method(ahp, "probe", async () => ({ defaultDirectory: uri.toString(), modelCount: 1 }));
   const directories = [];
-  t.mock.method(Project.prototype, "connect", async function ({ port = 31415 }) {
+  const connect = t.mock.method(Project.prototype, "connect", async function ({ port = 31415 }) {
     launched.push(port);
     directories.push(this.cwd);
     return {
@@ -352,5 +352,35 @@ test("Agents reuses the running host after a cancelled port change", async (t) =
     assert.equal(sshUrl.searchParams.get("tkn"), sshChatHost.connectionToken);
     assert.equal(launched.length, launches);
     assert.equal(settings.has(AGENTS_HOSTS_KEY), false);
+  });
+
+  await t.test("pin the current automatic listener port without restarting Pi", async () => {
+    await extension.deactivate();
+    stores.delete("pi.connection");
+    vscode.env.remoteName = undefined;
+    vscode.workspace.workspaceFolders = [fakeFolder];
+    extension.activate(context);
+    await commands.get("piAgent.setup")();
+    assert.equal(connect.mock.calls.at(-1).arguments[0].port, undefined);
+    const launches = launched.length;
+    const stops = stopped;
+    const prompt = t.mock.method(vscode.window, "showInputBox", async (options) => {
+      assert.equal(options.value, "31415");
+      return options.value;
+    });
+    try {
+      await commands.get("piAgent.listenerPort")();
+    } finally {
+      prompt.mock.restore();
+    }
+    assert.equal(launched.length, launches);
+    assert.equal(stopped, stops);
+    assert.equal(stores.get("pi.connection").listenerPort, 31415);
+
+    await extension.deactivate();
+    extension.activate(context);
+    await commands.get("piAgent.diagnostics")();
+    assert.equal(launched.length, launches + 1);
+    assert.equal(connect.mock.calls.at(-1).arguments[0].port, 31415);
   });
 });
