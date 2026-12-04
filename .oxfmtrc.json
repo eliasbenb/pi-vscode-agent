@@ -12,10 +12,10 @@
   },
   "ignorePatterns": [
     "**/.mise/locks/**",
-    "**/.release-please-manifest.json",
     "**/aube-lock.yaml",
     "**/mise.lock",
     "**/mise/locks/**",
+    "**/release-please-manifest.json",
     "CHANGELOG.md",
     "LICENSE"
   ]
