@@ -86,7 +86,7 @@ Run **Pi: Restart Host** if you switch profiles, add new models, or change the p
 
 This project uses [mise](https://github.com/jdx/mise) for its tooling.
 
-```sh
+```shell
 mise trust
 mise install
 mise run setup
@@ -94,3 +94,16 @@ mise run package
 ```
 
 Use **Extensions: Install from VSIX…** to install the resulting file.
+
+## Release
+
+_This is just for me, the dev, feel free to ignore._
+
+[Release Please](https://github.com/googleapis/release-please) opens a release PR on `main` that bumps `package.json` and updates the [changelog](CHANGELOG.md) from Conventional Commits.
+
+**Prequisites:**
+
+1. Enable **Allow GitHub Actions to create and approve pull requests** in the repository's Actions settings.
+2. Create a `marketplace` environment with protected branch `main`.
+3. Configure Trusted Publishing in Visual Studio Marketplace under the `marketplace` environment.
+4. Create a repository variable `PUBLISH_TO_MARKETPLACE=true`

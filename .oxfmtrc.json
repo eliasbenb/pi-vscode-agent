@@ -10,5 +10,13 @@
   "sortPackageJson": {
     "sortScripts": true
   },
-  "ignorePatterns": ["**/mise.lock", "**/mise/locks/**", "**/.mise/locks/**", "**/aube-lock.yaml", "LICENSE"]
+  "ignorePatterns": [
+    ".release-please-manifest.json",
+    "**/.mise/locks/**",
+    "**/aube-lock.yaml",
+    "**/mise.lock",
+    "**/mise/locks/**",
+    "CHANGELOG.md",
+    "LICENSE"
+  ]
 }
