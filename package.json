@@ -1,8 +1,8 @@
 {
   "name": "pi-vscode-agent",
-  "displayName": "Pi VS Code Agent",
+  "displayName": "Pi Agent",
   "version": "0.0.0",
-  "description": "Run Pi in VS Code's native Chat using a remote agent host.",
+  "description": "Run Pi in VS Code's native Chat and Agents window using a remote agent host.",
   "categories": [
     "AI",
     "Chat"
@@ -106,6 +106,7 @@
   "extensionKind": [
     "workspace"
   ],
+  "icon": "assets/icon.png",
   "engines": {
     "vscode": "^1.149.0"
   },

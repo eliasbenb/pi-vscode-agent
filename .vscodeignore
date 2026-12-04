@@ -1,6 +1,8 @@
 **
+!assets/icon.png
+!assets/pi-logo.LICENSE
 !dist/extension.cjs
 !dist/host-preload.mjs
+!LICENSE
 !package.json
 !README.md
-!LICENSE
