@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.1](https://github.com/eliasbenb/pi-vscode-agent/compare/v0.1.0...v0.1.1) (2026-12-04)
+
+
+### Bug Fixes
+
+* **forwarding:** persist the current Pi listener port when selected ([aa7d3f9](https://github.com/eliasbenb/pi-vscode-agent/commit/aa7d3f97cdfd4af89fa3980ca035b400d1983499))
+
 ## 0.1.0 (2026-12-04)
 
 
