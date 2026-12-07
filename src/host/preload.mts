@@ -45,7 +45,12 @@ function live(directory: string) {
   }
 }
 
-const guard = projectGuard(process.cwd(), process.env.PI_VSCODE_REMOTE === "1", () => !lease || live(lease));
+const guard = projectGuard(
+  process.cwd(),
+  process.env.PI_VSCODE_REMOTE === "1",
+  () => !lease || live(lease),
+  process.env.PI_VSCODE_AUTHORITY || undefined,
+);
 
 type Transport = Parameters<typeof guard.wrap>[0];
 interface HostOptions {

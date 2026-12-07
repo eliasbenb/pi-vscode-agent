@@ -145,3 +145,49 @@ test("only same-project saved sessions are listed and eligible for hydration", a
   assert.equal(await catalogue.findSessionFile("shared-profile-neighbor"), undefined);
   assert.deepEqual(await catalogue.list(), { items: [{ workingDirectories: [own] }] });
 });
+
+test("this window's vscode-remote attachments become host file URIs; others are left alone", async (t) => {
+  const root = await project(t);
+  const guard = projectGuard(root, true, () => true, "wsl+ubuntu");
+  const editor = connection(guard);
+  initialize(editor, "vscode-editor-window");
+  const resource = (uri, extra = {}) => ({ type: "resource", label: "f", uri, ...extra });
+  const attachments = [
+    resource("vscode-remote://wsl%2Bubuntu/home/me/My%20Project/README.md"),
+    resource("vscode-remote://wsl%2BUbuntu/home/me/a.ts", { selection: { range: { start: { line: 1 } } } }),
+    resource("vscode-remote://wsl%2Bdebian/home/me/other.ts"),
+    resource("vscode-remote://wsl%2Bubuntu/home/me/q.ts?x=1"),
+    resource("vscode-remote://wsl%2Bubuntu"),
+    resource("file:///already/a/path.ts"),
+    resource("agent-host://wsl/x"),
+    { type: "simple", label: "s", uri: "vscode-remote://wsl%2Bubuntu/home/me/not-a-resource" },
+  ];
+  for (const type of ["chat/turnStarted", "chat/pendingMessageSet"])
+    editor.notify("dispatchAction", { channel: "c", action: { type, message: { text: "hi", attachments } } });
+  const [started, pending] = editor.received.slice(1);
+  for (const { params } of [started, pending]) {
+    assert.deepEqual(
+      params.action.message.attachments.map(({ uri }) => uri),
+      [
+        "file:///home/me/My%20Project/README.md",
+        "file:///home/me/a.ts",
+        "vscode-remote://wsl%2Bdebian/home/me/other.ts",
+        "vscode-remote://wsl%2Bubuntu/home/me/q.ts?x=1",
+        "vscode-remote://wsl%2Bubuntu",
+        "file:///already/a/path.ts",
+        "agent-host://wsl/x",
+        "vscode-remote://wsl%2Bubuntu/home/me/not-a-resource",
+      ],
+    );
+    assert.deepEqual(params.action.message.attachments[1].selection, attachments[1].selection);
+    assert.equal(params.action.message.text, "hi");
+  }
+  assert.equal(attachments[0].uri.startsWith("vscode-remote:"), true, "the original message isn't mutated");
+
+  // Drafts and other actions pass through untouched, and so does everything without a known authority.
+  editor.notify("dispatchAction", { channel: "c", action: { type: "chat/draftChanged", message: { attachments } } });
+  assert.equal(editor.received.at(-1).params.action.message.attachments, attachments);
+  const local = connection(projectGuard(root, false, () => true));
+  local.notify("dispatchAction", { action: { type: "chat/turnStarted", message: { attachments } } });
+  assert.equal(local.received.at(-1).params.action.message.attachments, attachments);
+});

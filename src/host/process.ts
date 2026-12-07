@@ -19,6 +19,7 @@ export interface LaunchOptions {
   signal: AbortSignal;
   lease?: { directory: string; generation: string };
   remote?: boolean;
+  authority?: string;
 }
 
 export async function startHost({
@@ -33,6 +34,7 @@ export async function startHost({
   signal,
   lease,
   remote,
+  authority,
 }: LaunchOptions) {
   if (!validToken(token))
     throw new PiError("Pi's token is invalid. Remove Pi from this workspace and set it up again.");
@@ -68,6 +70,7 @@ export async function startHost({
         PI_VSCODE_LEASE: lease?.directory,
         PI_VSCODE_GENERATION: lease?.generation,
         PI_VSCODE_REMOTE: remote ? "1" : undefined,
+        PI_VSCODE_AUTHORITY: remote ? authority : undefined,
       },
       detached: Boolean(lease),
       stdio: [lease ? "ignore" : "pipe", "ignore", "pipe"],

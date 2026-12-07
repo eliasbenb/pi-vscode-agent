@@ -27,8 +27,42 @@ export interface Catalogue {
   list(limit?: number, cursor?: string, live?: () => unknown[]): Promise<CataloguePage>;
 }
 
+const REMOTE_URI = /^vscode-remote:\/\/([^/?#]*)(\/[^?#]*)?$/i;
+const ATTACHED_MESSAGE_ACTIONS = new Set(["chat/turnStarted", "chat/pendingMessageSet"]);
+
+/**
+ * VS Code only maps the window's `vscode-remote:` files to host paths for its own built-in host. For a
+ * registered host it sends them as-is, which neither Pi nor the model can open. Translate the ones from
+ * this window's remote; anything else is left alone.
+ */
+function toHostFileUri(uri: unknown, authority: string) {
+  const match = typeof uri === "string" ? REMOTE_URI.exec(uri) : null;
+  if (!match?.[2]) return uri;
+  try {
+    if (decodeURIComponent(match[1]!).toLowerCase() !== authority.toLowerCase()) return uri;
+  } catch {
+    return uri;
+  }
+  return `file://${match[2]}`;
+}
+
+function translateAttachments(message: Record<string, unknown>, authority: string | undefined) {
+  const params = message.params;
+  const action = isRecord(params) ? params.action : undefined;
+  if (!authority || !isRecord(params) || !isRecord(action)) return message;
+  const turn = action.message;
+  if (!ATTACHED_MESSAGE_ACTIONS.has(String(action.type)) || !isRecord(turn) || !Array.isArray(turn.attachments))
+    return message;
+  const attachments = turn.attachments.map((attachment: unknown) =>
+    isRecord(attachment) && attachment.type === "resource"
+      ? { ...attachment, uri: toHostFileUri(attachment.uri, authority) }
+      : attachment,
+  );
+  return { ...message, params: { ...params, action: { ...action, message: { ...turn, attachments } } } };
+}
+
 /** Authorize navigation to this project, not filesystem access by Pi's tools. */
-export function projectGuard(cwd: string, remote: boolean, hasLease: () => boolean) {
+export function projectGuard(cwd: string, remote: boolean, hasLease: () => boolean, authority?: string) {
   const root = realpathSync(cwd);
   const key = pathKey(root);
   const identity = statSync(root);
@@ -130,7 +164,7 @@ export function projectGuard(cwd: string, remote: boolean, hasLease: () => boole
             if (!matchesUri(params.workingDirectory)) return refuse(message);
             return handler({ ...message, params: { ...params, workingDirectory: canonical } });
           }
-          handler(message);
+          handler(method === "dispatchAction" ? translateAttachments(message, authority) : message);
         });
       },
     };

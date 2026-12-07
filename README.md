@@ -12,37 +12,37 @@ This extension integrates Pi with VS Code's native Chat functionality. VS Code s
 <summary><strong>Feature support 👈</strong></summary>
 <br>
 
-| Feature                             | Support | Notes                                                                                                               |
-| ----------------------------------- | :-----: | ------------------------------------------------------------------------------------------------------------------- |
-| Native Chat sidebar                 |   ✅    |                                                                                                                     |
-| Agents window                       |   ✅    | Requires manual setup and an editor window to stay open.                                                            |
-| WSL                                 |   ✅    |                                                                                                                     |
-| Dev Containers                      |   ✅    |                                                                                                                     |
-| Remote SSH                          |   ✅    |                                                                                                                     |
-| Multiple VS Code windows            |   ✅    |                                                                                                                     |
-| Streaming replies                   |   ✅    |                                                                                                                     |
-| Reasoning display                   |   ✅    | When provided by the model.                                                                                         |
-| Tool calls                          |   ✅    |                                                                                                                     |
-| Model selection                     |   ✅    |                                                                                                                     |
-| Thinking levels                     |   ✅    |                                                                                                                     |
-| Provider authentication             |   ✅    | Uses Pi's credentials.                                                                                              |
-| Conversation history                |   ✅    |                                                                                                                     |
-| Session deletion                    |   🟡    | Use `Pi: Delete a Pi Session`. Native Chat deletion is disabled due to potential session loss.                      |
-| Checkpoint restore                  |   🟡    | Rewinds the conversation but not file edits.                                                                        |
-| Context usage                       |   ✅    |                                                                                                                     |
-| Automatic compaction                |   ✅    |                                                                                                                     |
-| Manual `/compact`                   |   ❌    |                                                                                                                     |
-| Pi instructions                     |   ✅    | Supports `AGENTS.md`, `SYSTEM.md`, and `APPEND_SYSTEM.md`.                                                          |
-| VS Code instructions                |   ❌    | Native Instructions picker and `.instructions.md` integration are unavailable.                                      |
-| Skills, prompts, and slash commands |   🟡    | Pi skills (`/skill:name`) and prompt templates (`/name`) work when typed, but aren't listed in native autocomplete. |
-| Custom agent selection              |   ❌    | Pi subagents aren't exposed as selectable native Chat agents.                                                       |
-| `@` file references                 |   ✅    |                                                                                                                     |
-| File attachments                    |   ✅    |                                                                                                                     |
-| Image attachments                   |   ✅    | Requires a vision-capable model.                                                                                    |
-| Other VS Code context attachments   |   🟡    | Not all attachment types have been tested.                                                                          |
-| Per-turn file diffs                 |   ❌    |                                                                                                                     |
-| Tool approvals                      |   ❌    |                                                                                                                     |
-| Interactive questions               |   ❌    |                                                                                                                     |
+| Feature                             | Support | Notes                                                                                                                                                               |
+| ----------------------------------- | :-----: | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Native Chat sidebar                 |   ✅    |                                                                                                                                                                     |
+| Agents window                       |   ✅    | Requires manual setup and an editor window to stay open.                                                                                                            |
+| WSL                                 |   ✅    |                                                                                                                                                                     |
+| Dev Containers                      |   ✅    |                                                                                                                                                                     |
+| Remote SSH                          |   ✅    |                                                                                                                                                                     |
+| Multiple VS Code windows            |   ✅    |                                                                                                                                                                     |
+| Streaming replies                   |   ✅    |                                                                                                                                                                     |
+| Reasoning display                   |   ✅    | When provided by the model.                                                                                                                                         |
+| Tool calls                          |   ✅    |                                                                                                                                                                     |
+| Model selection                     |   ✅    |                                                                                                                                                                     |
+| Thinking levels                     |   ✅    |                                                                                                                                                                     |
+| Provider authentication             |   ✅    | Uses Pi's credentials.                                                                                                                                              |
+| Conversation history                |   ✅    |                                                                                                                                                                     |
+| Session deletion                    |   🟡    | Use `Pi: Delete a Pi Session`. Native Chat deletion is disabled due to potential session loss.                                                                      |
+| Checkpoint restore                  |   🟡    | Rewinds the conversation but not file edits.                                                                                                                        |
+| Context usage                       |   ✅    |                                                                                                                                                                     |
+| Automatic compaction                |   ✅    |                                                                                                                                                                     |
+| Manual `/compact`                   |   ❌    |                                                                                                                                                                     |
+| Pi instructions                     |   ✅    | Supports `AGENTS.md`, `SYSTEM.md`, and `APPEND_SYSTEM.md`.                                                                                                          |
+| VS Code instructions                |   ❌    | Native Instructions picker and `.instructions.md` integration are unavailable.                                                                                      |
+| Skills, prompts, and slash commands |   🟡    | Pi skills (`/skill:name`) and prompt templates (`/name`) work when typed, but aren't listed in native autocomplete.                                                 |
+| Custom agent selection              |   ❌    | Pi subagents aren't exposed as selectable native Chat agents.                                                                                                       |
+| `@` file references                 |   ✅    |                                                                                                                                                                     |
+| File attachments                    |   ✅    |                                                                                                                                                                     |
+| Image attachments                   |   ✅    | Requires a vision-capable model.                                                                                                                                    |
+| Other VS Code context attachments   |   🟡    | Not all attachment types have been tested. VS Code also attaches your active editor to each message; turn that off with `chat.implicitContext.includeActiveEditor`. |
+| Per-turn file diffs                 |   ❌    |                                                                                                                                                                     |
+| Tool approvals                      |   ❌    |                                                                                                                                                                     |
+| Interactive questions               |   ❌    |                                                                                                                                                                     |
 
 _✅ means the feature is supported natively through direct integration with VS Code. 🟡 means the feature is either partially supported or not natively integrated. ❌ means the feature is not supported._
 

@@ -286,6 +286,7 @@ test("Agents reuses the running host after a cancelled port change", async (t) =
       name,
       uri: {
         scheme: "vscode-remote",
+        authority: "dev-container+fixture",
         fsPath: path.join(storage, name),
         toString: () => `vscode-remote://dev-container+fixture/workspaces/${name}`,
       },
@@ -310,6 +311,8 @@ test("Agents reuses the running host after a cancelled port change", async (t) =
     await commands.get("piAgent.setup")();
     assert.deepEqual(errors.slice(previousErrors), []);
     assert.equal(directories.at(-1), chosen.uri.fsPath);
+    // The host needs the window's remote to read the `vscode-remote:` files VS Code attaches.
+    assert.equal(connect.mock.calls.at(-1).arguments[0].authority, "dev-container+fixture");
     assert.equal(stores.get("pi.connection").folder, chosen.uri.toString());
     assert.equal(settings.get(HOSTS_KEY).at(-1).name, chosen.name);
     assert(notices.at(-1).includes(chosen.uri.fsPath));
@@ -326,7 +329,15 @@ test("Agents reuses the running host after a cancelled port change", async (t) =
     await mkdir(remoteProject);
     const remoteUri = `vscode-remote://ssh-remote+fixture${remoteProject}`;
     vscode.workspace.workspaceFolders = [
-      { name: "SSH project", uri: { scheme: "vscode-remote", fsPath: remoteProject, toString: () => remoteUri } },
+      {
+        name: "SSH project",
+        uri: {
+          scheme: "vscode-remote",
+          authority: "ssh-remote+fixture",
+          fsPath: remoteProject,
+          toString: () => remoteUri,
+        },
+      },
     ];
     const forwarded = [];
     vscode.env.asExternalUri = async (uri) => {
@@ -337,6 +348,7 @@ test("Agents reuses the running host after a cancelled port change", async (t) =
     await commands.get("piAgent.setup")();
     assert.deepEqual(errors.slice(previousErrors), []);
     assert.equal(directories.at(-1), remoteProject);
+    assert.equal(connect.mock.calls.at(-1).arguments[0].authority, "ssh-remote+fixture");
     assert.equal(launched.at(-1), 31415);
     assert.deepEqual(forwarded, ["http://0.0.0.0:31415/"]);
     assert.equal(stores.get("pi.connection").folder, remoteUri);
@@ -362,6 +374,7 @@ test("Agents reuses the running host after a cancelled port change", async (t) =
     extension.activate(context);
     await commands.get("piAgent.setup")();
     assert.equal(connect.mock.calls.at(-1).arguments[0].port, undefined);
+    assert.equal(connect.mock.calls.at(-1).arguments[0].authority, undefined, "a local window has no remote");
     const launches = launched.length;
     const stops = stopped;
     const prompt = t.mock.method(vscode.window, "showInputBox", async (options) => {
