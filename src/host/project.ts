@@ -4,6 +4,7 @@ import { basename, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { probe } from "#/ahp/client";
 import { fileUriKey, isRecord, pathKey, PiError, PortInUse, validPort, validToken } from "#/common";
+import { isLeaseHost } from "#/host/identity";
 import { FailureStreak, LEASE_HEARTBEAT, LEASE_TTL, WINDOW_MARKER } from "#/host/lease-policy";
 import { withLock } from "#/host/locks";
 import { startHost } from "#/host/process";
@@ -48,11 +49,14 @@ async function running(directory: string) {
   if (!(Number.isSafeInteger(pid) && pid > 0) || (await absent(stat(join(directory, "closed"))))) return false;
   try {
     process.kill(pid, 0); // Observe only; never signal a PID read from disk.
-    return true;
   } catch (error) {
-    if (!isRecord(error) || error.code !== "ESRCH") throw error;
-    return false;
+    // Another user's process can't be ours.
+    if (isRecord(error) && (error.code === "ESRCH" || error.code === "EPERM")) return false;
+    throw error;
   }
+  // The PID file outlives its process, so make sure the live PID is still this lease's host.
+  const generation = await absent(readFile(join(directory, "generation"), "utf8"));
+  return generation === undefined || (await isLeaseHost(pid, generation));
 }
 
 export async function assertRuntimeIdle(storage: string, signal: AbortSignal) {
