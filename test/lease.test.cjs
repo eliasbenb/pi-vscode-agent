@@ -3,7 +3,7 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const { tmpdir } = require("node:os");
 const { test } = require("node:test");
-const { FailureStreak } = require("#/host/lease-policy");
+const { FailureStreak, suspendAware } = require("#/host/lease-policy");
 const { isLeaseHost } = require("#/host/identity");
 
 test("a health failure only counts when it repeats without a success in between", () => {
@@ -11,6 +11,26 @@ test("a health failure only counts when it repeats without a success in between"
   assert.deepEqual([streak.fail(), streak.fail()], [false, false]);
   streak.ok();
   assert.deepEqual([streak.fail(), streak.fail(), streak.fail(), streak.fail()], [false, false, true, true]);
+});
+
+test("the host doesn't judge its lease right after a suspend", () => {
+  let now = 1_000_000;
+  const mayJudge = suspendAware(() => now);
+  for (let tick = 0; tick < 3; tick++) {
+    now += 750;
+    assert.equal(mayJudge(), true);
+  }
+  now += 10 * 60_000; // The machine slept; every marker is stale until the window's next heartbeat.
+  assert.equal(mayJudge(), false);
+  let quiet = 0;
+  while (!mayJudge()) {
+    now += 750;
+    quiet += 750;
+    assert(quiet <= 15_000);
+  }
+  assert(quiet >= 14_000, "the grace outlasts several window heartbeats");
+  now += 750;
+  assert.equal(mayJudge(), true);
 });
 
 test("a reused PID isn't mistaken for the lease's host", async (t) => {

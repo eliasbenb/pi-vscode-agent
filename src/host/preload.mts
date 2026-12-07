@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { PI_AGENT_NAME } from "#/ahp/protocol";
 import { projectGuard, type Catalogue } from "#/host/guard";
-import { LEASE_TTL, WINDOW_MARKER } from "#/host/lease-policy";
+import { LEASE_TTL, suspendAware, WINDOW_MARKER } from "#/host/lease-policy";
 
 export { chatUsage } from "#/host/usage";
 
@@ -115,8 +115,10 @@ if (lease) {
     }
   });
   process.stderr.on("error", () => {});
+  const mayJudge = suspendAware();
   const watch = setInterval(() => {
-    if (!live(lease) || !guard.alive()) {
+    // After a suspend, give the window's heartbeat time to refresh its marker before judging it stale.
+    if (mayJudge() && (!live(lease) || !guard.alive())) {
       clearInterval(watch);
       shutdown();
     }
