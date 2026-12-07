@@ -4,7 +4,7 @@ import { basename, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { probe } from "#/ahp/client";
 import { fileUriKey, isRecord, pathKey, PiError, PortInUse, validPort, validToken } from "#/common";
-import { LEASE_HEARTBEAT, LEASE_TTL, WINDOW_MARKER } from "#/host/lease-policy";
+import { FailureStreak, LEASE_HEARTBEAT, LEASE_TTL, WINDOW_MARKER } from "#/host/lease-policy";
 import { withLock } from "#/host/locks";
 import { startHost } from "#/host/process";
 import { type Runtime } from "#/host/runtime";
@@ -210,15 +210,18 @@ export class Project {
 
     let closed = false;
     let check: Promise<void> | undefined;
+    // One slow or dropped probe (a busy host, a resume from sleep) isn't a dead host.
+    const streak = new FailureStreak();
     const timer = setInterval(() => {
       if (check || closed) return;
       check = (async () => {
         await utimes(member, new Date(), new Date());
         const health = await probe(lease.port, lease.token, options.signal);
         if (fileUriKey(health.defaultDirectory) !== pathKey(this.cwd)) throw new Error("Project mismatch");
+        streak.ok();
       })()
         .catch(() => {
-          if (!closed && !options.signal.aborted)
+          if (!closed && !options.signal.aborted && streak.fail())
             options.onFailure(new PiError("Pi disconnected. Run Pi: Restart Host."));
         })
         .finally(() => {

@@ -5,6 +5,7 @@ import { LOOPBACK, PiError, PortInUse } from "#/common";
 import { AGENTS_HOSTS_KEY } from "#/connection/agents-window";
 import { FORWARDING_SETTING, type EditorEndpoint } from "#/connection/forwarding";
 import { type Host } from "#/connection/registration";
+import { FailureStreak } from "#/host/lease-policy";
 import { HostLifecycle } from "#/host/lifecycle";
 import { assertRuntimeIdle, Project, type HostLease } from "#/host/project";
 import { findNode, Runtime, selectAgentDirectory } from "#/host/runtime";
@@ -326,6 +327,8 @@ class PiExtension {
   ) {
     let pending = false;
     let warnedAboutSync = false;
+    // A busy window or a lock held by another window shouldn't unregister Pi on the first miss.
+    const streak = new FailureStreak();
     const timer = setInterval(() => {
       if (pending || scope.signal.aborted) return;
       pending = true;
@@ -340,8 +343,11 @@ class PiExtension {
             );
           }
           warnedAboutSync = unsafe;
+          streak.ok();
         })
-        .catch((error: unknown) => this.invalidate(scope, error))
+        .catch((error: unknown) => {
+          if (streak.fail()) this.invalidate(scope, error);
+        })
         .finally(() => {
           pending = false;
         });
