@@ -25,6 +25,7 @@ import { checkTrust, hasFolder, readPreferences, selectFolder, type Preferences 
 
 const GUIDE = "https://github.com/eliasbenb/pi-vscode-agent#get-started";
 const PREFERENCES = "pi.connection";
+const PROFILE_SETTING = "piAgent.agentDirectory";
 const RUNTIME_LABEL = `pi-ahp ${AHP_VERSION} / Pi ${PI_VERSION}`;
 type ConnectMode = "setup" | "restore" | "restart" | "update";
 
@@ -32,6 +33,8 @@ interface Connection {
   folder: vscode.WorkspaceFolder;
   scope: HostLifecycle;
   host: HostLease;
+  /** The Pi profile this host was started with. */
+  profile: string | undefined;
   settings: DesktopSettings;
   project: Project;
   endpoint: EditorEndpoint;
@@ -39,7 +42,7 @@ interface Connection {
 }
 
 function agentDirectory() {
-  return selectAgentDirectory(vscode.workspace.getConfiguration().get<string>("piAgent.agentDirectory"));
+  return selectAgentDirectory(vscode.workspace.getConfiguration().get<string>(PROFILE_SETTING));
 }
 
 class PiExtension {
@@ -91,6 +94,7 @@ class PiExtension {
             this.invalidate(current.scope, error);
           }
         }
+        if (current && event.affectsConfiguration(PROFILE_SETTING)) this.onProfileChange(current);
       }),
     );
     if (!vscode.workspace.workspaceFolders?.length || !vscode.workspace.isTrusted) return;
@@ -145,6 +149,28 @@ class PiExtension {
         "Setup Guide": () => vscode.env.openExternal(vscode.Uri.parse(GUIDE)),
         Diagnostics: () => vscode.commands.executeCommand("piAgent.diagnostics"),
       },
+    );
+  }
+
+  /**
+   * A running host keeps the profile it started with. Restarting for the person could end turns in
+   * progress and affects other windows sharing the host, so say so and let them choose.
+   */
+  private onProfileChange(connection: Connection) {
+    let next: string | undefined;
+    try {
+      next = agentDirectory();
+    } catch (error) {
+      this.report(error);
+      return;
+    }
+    if (next === connection.profile || this.connection !== connection) return;
+    this.notice(
+      vscode.window.showInformationMessage(
+        "Pi is still using its previous profile. Restart the host to use the new Pi Agent Directory.",
+        "Restart Host",
+      ),
+      { "Restart Host": () => vscode.commands.executeCommand("piAgent.restartHost") },
     );
   }
 
@@ -303,7 +329,7 @@ class PiExtension {
       });
       await checkWorkspace(scope.signal);
       scope.signal.throwIfAborted();
-      const ready = { scope, folder, project, host, endpoint, registration, settings };
+      const ready = { scope, folder, project, host, profile, endpoint, registration, settings };
       this.connection = ready;
       monitor = this.watchConnection(ready, checkWorkspace);
       this.output.appendLine(

@@ -30,6 +30,7 @@ test("Agents reuses the running host after a cancelled port change", async (t) =
   let portPrompts = 0;
   let clipboard = "";
   const disposable = { dispose() {} };
+  const configurationListeners = [];
   const defaults = new Map([
     [HOSTS_KEY, []],
     [ENABLED_KEY, true],
@@ -61,7 +62,10 @@ test("Agents reuses the running host after a cancelled port change", async (t) =
       isTrusted: true,
       workspaceFolders: [fakeFolder],
       onDidChangeWorkspaceFolders: () => disposable,
-      onDidChangeConfiguration: () => disposable,
+      onDidChangeConfiguration: (listener) => {
+        configurationListeners.push(listener);
+        return disposable;
+      },
       getConfiguration: () => ({
         inspect: (key) => ({
           defaultValue: defaults.get(key),
@@ -395,5 +399,43 @@ test("Agents reuses the running host after a cancelled port change", async (t) =
     await commands.get("piAgent.diagnostics")();
     assert.equal(launched.length, launches + 1);
     assert.equal(connect.mock.calls.at(-1).arguments[0].port, 31415);
+  });
+
+  await t.test("changing the Pi profile offers a restart instead of restarting Pi", async () => {
+    const launches = launched.length;
+    const stops = stopped;
+    const offers = [];
+    let choice;
+    const notifications = t.mock.method(vscode.window, "showInformationMessage", async (message, ...actions) => {
+      offers.push({ message, actions });
+      return choice;
+    });
+    const restart = t.mock.method(vscode.commands, "executeCommand", async (id) => {
+      assert.equal(id, "piAgent.restartHost");
+    });
+    const change = async (affected) => {
+      for (const listener of configurationListeners) listener({ affectsConfiguration: (key) => key === affected });
+      await new Promise((resolve) => setImmediate(resolve));
+    };
+    try {
+      await change("piAgent.agentDirectory"); // The setting hasn't moved off the running profile.
+      assert.deepEqual(offers, []);
+      settings.set("piAgent.agentDirectory", path.join(storage, "another-profile"));
+      await change("editor.fontSize");
+      assert.deepEqual(offers, []);
+      await change("piAgent.agentDirectory");
+      assert.equal(offers.length, 1);
+      assert.deepEqual(offers[0].actions, ["Restart Host"]);
+      assert.equal(restart.mock.callCount(), 0);
+      choice = "Restart Host";
+      await change("piAgent.agentDirectory");
+      assert.equal(restart.mock.callCount(), 1);
+      assert.equal(launched.length, launches);
+      assert.equal(stopped, stops);
+    } finally {
+      settings.delete("piAgent.agentDirectory");
+      notifications.mock.restore();
+      restart.mock.restore();
+    }
   });
 });
