@@ -31,9 +31,8 @@ const REMOTE_URI = /^vscode-remote:\/\/([^/?#]*)(\/[^?#]*)?$/i;
 const ATTACHED_MESSAGE_ACTIONS = new Set(["chat/turnStarted", "chat/pendingMessageSet"]);
 
 /**
- * VS Code only maps the window's `vscode-remote:` files to host paths for its own built-in host. For a
- * registered host it sends them as-is, which neither Pi nor the model can open. Translate the ones from
- * this window's remote; anything else is left alone.
+ * A registered host can receive the window's `vscode-remote:` URIs as-is.
+ * this host's remotealone.
  */
 function toHostFileUri(uri: unknown, authority: string) {
   const match = typeof uri === "string" ? REMOTE_URI.exec(uri) : null;
@@ -98,6 +97,9 @@ export function projectGuard(cwd: string, remote: boolean, hasLease: () => boole
 
   function wrap(transport: Transport): Transport {
     let client: Client | undefined;
+    // The same root can arrive as a file URI or as an explicit remote folder from VS Code.
+    const matchesSessionRoot = (uri: unknown) =>
+      matchesUri(remote && client && authority ? toHostFileUri(uri, authority) : uri);
     const refuse = (request: Record<string, unknown>, note = ROUTING_ERROR) => {
       if (Object.hasOwn(request, "id"))
         transport.send({ jsonrpc: "2.0", id: request.id, error: { code: -32602, message: note } });
@@ -146,7 +148,7 @@ export function projectGuard(cwd: string, remote: boolean, hasLease: () => boole
           if (method === "createSession") {
             const roots = params.workingDirectories;
             const omitted = roots === undefined || (Array.isArray(roots) && !roots.length);
-            const matches = Array.isArray(roots) && roots.length === 1 && matchesUri(roots[0]);
+            const matches = Array.isArray(roots) && roots.length === 1 && matchesSessionRoot(roots[0]);
             // Native Chat and Agents select a project by selecting its host. Stable
             // can omit the directory; supply this host's canonical root in that case.
             // Never override an explicit foreign, malformed, or multi-root request.
@@ -161,7 +163,7 @@ export function projectGuard(cwd: string, remote: boolean, hasLease: () => boole
             (method === "resolveSessionConfig" || method === "sessionConfigCompletions") &&
             params.workingDirectory !== undefined
           ) {
-            if (!matchesUri(params.workingDirectory)) return refuse(message);
+            if (!matchesSessionRoot(params.workingDirectory)) return refuse(message);
             return handler({ ...message, params: { ...params, workingDirectory: canonical } });
           }
           handler(method === "dispatchAction" ? translateAttachments(message, authority) : message);

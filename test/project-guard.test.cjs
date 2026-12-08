@@ -108,6 +108,36 @@ test("Agents uses the selected host and verifies any explicit folder; reconnect 
   assert.equal(reconnect.received.at(-1).method, "createSession");
 });
 
+test("an explicit remote URI for the selected project resolves to the host's root", async (t) => {
+  const parent = await project(t);
+  const root = path.join(parent, "my project");
+  await fs.mkdir(root);
+  const cwd = pathToFileURL(root).href;
+  const remoteUri = (fileUri, authority = "dev-container%2Babc") =>
+    fileUri.replace("file://", `vscode-remote://${authority}`);
+  const same = remoteUri(cwd);
+  const conflicts = [remoteUri(cwd, "dev-container%2Bxyz"), remoteUri(pathToFileURL(parent).href), same + "?x=1"];
+  const guard = projectGuard(root, true, () => true, "dev-container+abc");
+  for (const name of ["vscode-editor-window", "vscode-agents-window"]) {
+    const client = connection(guard);
+    initialize(client, name);
+    client.request("createSession", { workingDirectories: [same] });
+    assert.deepEqual(client.received.at(-1).params.workingDirectories, [cwd]);
+    client.request("createSession", { workingDirectories: [same, same] });
+    assert.equal(client.sent.at(-1)?.error.code, -32602);
+    for (const workingDirectory of conflicts)
+      client.request("createSession", { workingDirectories: [workingDirectory] });
+    for (const method of ["resolveSessionConfig", "sessionConfigCompletions"]) {
+      client.request(method, { workingDirectory: same });
+      assert.equal(client.received.at(-1).params.workingDirectory, cwd);
+      for (const workingDirectory of conflicts) client.request(method, { workingDirectory });
+    }
+    assert.equal(client.received.length, 4);
+    assert.equal(client.sent.length, 10);
+    assert(client.sent.every(({ error }) => error.code === -32602));
+  }
+});
+
 test("expired lease and replacement of a path fail closed even on existing connections", async (t) => {
   const root = await project(t);
   const dir = path.join(root, "project");
