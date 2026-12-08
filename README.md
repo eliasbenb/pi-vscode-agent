@@ -94,6 +94,7 @@ The status bar shows whether Pi is running in the window; click it for the next 
 | **Pi: Sign In**              | Sign in to a model provider.                                           |
 | **Pi: Sign Out**             | Sign out of a provider in the managed profile.                         |
 | **Pi: Edit Profile**         | Edit Pi's `settings.json` or `models.json`, or switch profiles.        |
+| **Pi: Import Profile**       | Copy sign-ins, `settings.json`, and `models.json` from a Pi folder.    |
 | **Pi: Restart Host**         | Apply sign-ins, profile changes, and new models.                       |
 | **Pi: Reinstall Runtime**    | Reinstall Pi's pinned runtime in this environment.                     |
 | **Pi: Configure Ports**      | Fix the listener port, or forward the port yourself on a remote.       |

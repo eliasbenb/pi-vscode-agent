@@ -1,4 +1,5 @@
 import { mkdir, mkdtemp, readdir, readFile, realpath, rm, stat } from "node:fs/promises";
+import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import * as vscode from "vscode";
 import { COMMANDS, commandId, mentionedCommands, type Command } from "#/commands";
@@ -129,6 +130,7 @@ class PiExtension {
       command("signIn", () => this.signIn()),
       command("signOut", () => this.signOut()),
       command("editProfile", () => this.editProfile()),
+      command("importProfile", () => this.importProfile()),
       command("restartHost", () => this.connect("restart")),
       command("reinstallRuntime", () => this.connect("update")),
       command("configurePorts", () => this.configurePorts()),
@@ -648,6 +650,37 @@ class PiExtension {
       this.lifetime.signal,
     );
     this.offerRestart(`Pi signed out of ${provider}.`);
+  }
+
+  private async importProfile() {
+    checkTrust();
+    if (agentDirectory())
+      throw new PiError(
+        "Pi uses the profile in piAgent.profileDirectory. Clear it to import into the managed profile.",
+      );
+    const [source] =
+      (await vscode.window.showOpenDialog({
+        title: "Import Profile",
+        openLabel: "Import Pi Profile",
+        canSelectFiles: false,
+        canSelectFolders: true,
+        canSelectMany: false,
+        defaultUri: vscode.Uri.file(join(homedir(), ".pi", "agent")),
+      })) ?? [];
+    if (!source) return;
+    const managed = await this.managedProfile();
+    const existing = await managed.providers(this.lifetime.signal);
+    const replace = "Replace";
+    const answer = await vscode.window.showWarningMessage(
+      `Replace the managed profile's sign-ins, settings.json, and models.json with those from ${source.fsPath}?`,
+      { modal: true, detail: existing.length ? `You're signed in to: ${existing.join(", ")}.` : undefined },
+      replace,
+    );
+    if (answer !== replace) return;
+    const result = await managed.copyFrom(source, this.lifetime.signal);
+    this.offerRestart(
+      `Pi imported ${[...result.files, ...(result.providers.length ? [`${result.providers.length} sign-in(s)`] : [])].join(", ")}.`,
+    );
   }
 
   private async editProfile() {

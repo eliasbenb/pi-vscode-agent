@@ -5,6 +5,7 @@ export const COMMANDS = {
   signIn: "Sign In",
   signOut: "Sign Out",
   editProfile: "Edit Profile",
+  importProfile: "Import Profile",
   restartHost: "Restart Host",
   reinstallRuntime: "Reinstall Runtime",
   configurePorts: "Configure Ports",

@@ -125,4 +125,34 @@ export class ManagedProfile implements CredentialSource {
     }
     return files;
   }
+
+  /** Replace this profile's sign-ins, settings, and models with those of the Pi profile in `source`. */
+  async copyFrom(source: vscode.Uri, signal: AbortSignal) {
+    const fs = vscode.workspace.fs;
+    const read = async (name: string) => {
+      const data = await ifPresent(fs.readFile(child(source, name)));
+      return data && Buffer.from(data).toString("utf8");
+    };
+    const authText = await read("auth.json");
+    const files: ProfileFiles = {};
+    for (const name of PROFILE_FILES) {
+      const text = await read(name);
+      if (text !== undefined) {
+        JSON.parse(text);
+        files[name] = text;
+      }
+    }
+    const auth = authText === undefined ? {} : parseAuth(authText);
+    if (authText === undefined && !Object.keys(files).length)
+      throw new PiError("That folder has no auth.json, settings.json, or models.json.");
+    await fs.createDirectory(this.folder);
+    for (const name of PROFILE_FILES) {
+      const uri = child(this.folder, name);
+      const text = files[name];
+      if (text === undefined) await ifPresent(fs.delete(uri, { useTrash: false }));
+      else await fs.writeFile(uri, Buffer.from(text, "utf8"));
+    }
+    await this.update(() => auth, signal);
+    return { providers: Object.keys(auth).sort(), files: Object.keys(files) };
+  }
 }

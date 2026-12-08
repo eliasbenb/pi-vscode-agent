@@ -84,6 +84,11 @@
         "category": "Pi"
       },
       {
+        "command": "piAgent.importProfile",
+        "title": "Import Profile",
+        "category": "Pi"
+      },
+      {
         "command": "piAgent.restartHost",
         "title": "Restart Host",
         "category": "Pi"
@@ -142,6 +147,10 @@
         },
         {
           "command": "piAgent.signOut",
+          "when": "!config.piAgent.profileDirectory"
+        },
+        {
+          "command": "piAgent.importProfile",
           "when": "!config.piAgent.profileDirectory"
         },
         {
