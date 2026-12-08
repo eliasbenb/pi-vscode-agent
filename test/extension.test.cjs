@@ -1,5 +1,6 @@
 const assert = require("node:assert/strict");
-const { mkdir, mkdtemp, rm } = require("node:fs/promises");
+const fs = require("node:fs/promises");
+const { mkdir, mkdtemp, rm } = fs;
 const Module = require("node:module");
 const os = require("node:os");
 const path = require("node:path");
@@ -36,7 +37,26 @@ test("Agents reuses the running host after a cancelled port change", async (t) =
     [ENABLED_KEY, true],
     [SYNC_KEY, []],
   ]);
+  class FileSystemError extends Error {
+    constructor(error) {
+      super(error.message);
+      this.code = error.code === "ENOENT" ? "FileNotFound" : error.code;
+    }
+  }
+  const unwrap =
+    (f) =>
+    async (...args) => {
+      try {
+        return await f(...args);
+      } catch (error) {
+        throw new FileSystemError(error);
+      }
+    };
+  const desktopUri = (fsPath) => ({ scheme: "vscode-userdata", path: fsPath, fsPath, toString: () => fsPath });
+  const desktop = desktopUri(path.join(storage, "desktop", ".pi-vscode-agent"));
+  const closeTerminal = [];
   const vscode = {
+    FileSystemError,
     ConfigurationTarget: { Global: 1 },
     CancellationTokenSource: class {
       token = {};
@@ -45,7 +65,10 @@ test("Agents reuses the running host after a cancelled port change", async (t) =
     },
     QuickPickItemKind: { Separator: -1 },
     UIKind: { Desktop: 1 },
-    Uri: { parse: (value) => ({ toString: () => value }) },
+    Uri: {
+      parse: (value) => ({ toString: () => value }),
+      joinPath: (uri, ...parts) => desktopUri(path.join(uri.path, ...parts)),
+    },
     ProgressLocation: { Notification: 1 },
     env: {
       uiKind: 1,
@@ -59,6 +82,19 @@ test("Agents reuses the running host after a cancelled port change", async (t) =
       },
     },
     workspace: {
+      fs: {
+        readFile: unwrap((uri) => fs.readFile(uri.path)),
+        writeFile: unwrap((uri, data) => fs.writeFile(uri.path, data)),
+        createDirectory: unwrap((uri) => fs.mkdir(uri.path, { recursive: true })),
+        rename: unwrap((from, to) => fs.rename(from.path, to.path)),
+        readDirectory: unwrap(async (uri) => (await fs.readdir(uri.path)).map((name) => [name, 1])),
+        stat: unwrap(async (uri) => ({ mtime: (await fs.stat(uri.path)).mtimeMs })),
+        delete: unwrap(async (uri, options) => {
+          if (options?.recursive) return fs.rm(uri.path, { recursive: true });
+          if ((await fs.stat(uri.path)).isDirectory()) return fs.rmdir(uri.path);
+          await fs.unlink(uri.path);
+        }),
+      },
       isTrusted: true,
       workspaceFolders: [fakeFolder],
       onDidChangeWorkspaceFolders: () => disposable,
@@ -88,7 +124,12 @@ test("Agents reuses the running host after a cancelled port change", async (t) =
       showQuickPick: async () => undefined,
       createTerminal: (options) => {
         terminals.push(options);
-        return { show() {} };
+        options.terminal = { show() {} };
+        return options.terminal;
+      },
+      onDidCloseTerminal: (listener) => {
+        closeTerminal.push(listener);
+        return disposable;
       },
       showInformationMessage: async (_message, options, firstAction) => (options?.modal ? firstAction : undefined),
       showWarningMessage: async (_message, options, firstAction) => (options?.modal ? firstAction : undefined),
@@ -145,6 +186,7 @@ test("Agents reuses the running host after a cancelled port change", async (t) =
     let owned;
     const exclude = (key) => settings.set(SYNC_KEY, [...new Set([...(settings.get(SYNC_KEY) ?? []), key])]);
     return {
+      shared: desktop,
       register: async (host) => {
         exclude(HOSTS_KEY);
         owned = host;
@@ -192,9 +234,17 @@ test("Agents reuses the running host after a cancelled port change", async (t) =
   };
   extension.activate(context);
   t.after(() => extension.deactivate());
+  const desktopProfile = path.join(desktop.path, "profile");
+  await mkdir(desktopProfile, { recursive: true });
+  await fs.writeFile(path.join(desktopProfile, "settings.json"), '{"defaultModel":"desktop"}');
   await commands.get("piAgent.setup")();
   await commands.get("piAgent.setup")();
   assert.deepEqual(launched, [31415]);
+  const managed = connect.mock.calls[0].arguments[0];
+  assert.equal(managed.profile, undefined);
+  assert(managed.credentials);
+  assert.equal(await fs.readFile(path.join(storage, "profile", "settings.json"), "utf8"), '{"defaultModel":"desktop"}');
+  await assert.rejects(fs.stat(path.join(storage, "profile", "models.json")), { code: "ENOENT" });
   const [other, chatHost] = settings.get(HOSTS_KEY);
   assert.deepEqual(other, unrelated);
   assert(chatHost.connectionToken);
@@ -210,6 +260,18 @@ test("Agents reuses the running host after a cancelled port change", async (t) =
   assert.equal(terminals.length, 1);
   assert.equal(terminals[0].cwd, uri);
   assert.deepEqual(terminals[0].shellArgs.slice(1), ["auth", "login", "fixture-both", "--api-key"]);
+  const loginProfile = terminals[0].env.PI_CODING_AGENT_DIR;
+  assert(loginProfile.startsWith(path.join(storage, "login-")));
+  assert.equal(await fs.readFile(path.join(loginProfile, "settings.json"), "utf8"), '{"defaultModel":"desktop"}');
+  const credential = { type: "api_key", key: "signed-in" };
+  await fs.writeFile(path.join(loginProfile, "auth.json"), JSON.stringify({ "fixture-both": credential }));
+  for (const listener of closeTerminal) listener(terminals[0].terminal);
+  await commands.get("piAgent.diagnostics")();
+  assert.deepEqual(JSON.parse(secrets.get("pi.credentials")).auth, { "fixture-both": credential });
+  await assert.rejects(fs.stat(loginProfile), { code: "ENOENT" });
+  assert.deepEqual(JSON.parse(await managed.credentials.read(AbortSignal.timeout(1000))), {
+    "fixture-both": credential,
+  });
 
   const accountPicker = t.mock.method(vscode.window, "showQuickPick", async (items, options) => {
     assert.equal(options.title, "Sign in to Pi");
@@ -473,5 +535,24 @@ test("Agents reuses the running host after a cancelled port change", async (t) =
     await setup(undefined);
     assert.equal(launched.length, launches);
     assert.match(errors.at(-1), /Open a folder or workspace/);
+  });
+
+  await t.test("a configured Pi profile replaces the managed profile and its credentials", async () => {
+    await extension.deactivate();
+    stores.clear();
+    context.storageUri = { scheme: "file", fsPath: path.join(storage, "workspaceStorage", "folder") };
+    const profile = path.join(storage, "my-pi-profile");
+    settings.set("piAgent.agentDirectory", profile);
+    try {
+      extension.activate(context);
+      await commands.get("piAgent.setup")();
+      const options = connect.mock.calls.at(-1).arguments[0];
+      assert.equal(options.profile, profile);
+      assert.equal(options.credentials, undefined);
+      await commands.get("piAgent.signOut")();
+      assert.match(errors.at(-1), /piAgent.agentDirectory/);
+    } finally {
+      settings.delete("piAgent.agentDirectory");
+    }
   });
 });

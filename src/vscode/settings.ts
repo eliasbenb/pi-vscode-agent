@@ -115,7 +115,8 @@ async function writeArray(
 }
 
 export class DesktopSettings {
-  private readonly shared: vscode.Uri;
+  /** Pi's folder on the desktop, shared by every window and remote. */
+  readonly shared: vscode.Uri;
   private readonly ledger: vscode.Uri;
   private readonly owner: vscode.Uri;
   private nextSweep = 0;

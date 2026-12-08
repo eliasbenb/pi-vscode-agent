@@ -1,7 +1,7 @@
 import { execFile, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { access, mkdtemp, readFile, readdir, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { delimiter, dirname, isAbsolute, join } from "node:path";
 import { promisify } from "node:util";
 import { isRecord, PiError } from "#/common";
@@ -48,12 +48,36 @@ function pathEntries() {
     .filter(isAbsolute);
 }
 
-export function selectAgentDirectory(configured: string | undefined, inherited = process.env.PI_CODING_AGENT_DIR) {
+/** A configured Pi profile on the host, or undefined for the extension's managed profile. */
+export function selectAgentDirectory(configured: string | undefined) {
   const directory = configured?.trim();
-  if (!directory) return inherited;
+  if (!directory) return;
   if (!isAbsolute(directory))
-    throw new PiError("Use an absolute path for piAgent.agentDirectory, or clear it to use your usual Pi profile.");
+    throw new PiError("Use an absolute path for piAgent.agentDirectory, or clear it to use the managed profile.");
   return directory;
+}
+
+export const PROFILE_FILES = ["settings.json", "models.json"] as const;
+export type ProfileFiles = Partial<Record<(typeof PROFILE_FILES)[number], string>>;
+
+/** Mirror the desktop's copy of the managed profile's files onto this machine. */
+export async function writeManagedProfile(directory: string, files: ProfileFiles) {
+  await mkdir(directory, { recursive: true, mode: 0o700 });
+  for (const name of PROFILE_FILES) {
+    const path = join(directory, name);
+    const text = files[name];
+    if (text === undefined) {
+      await rm(path, { force: true });
+      continue;
+    }
+    const temp = `${path}.${randomUUID()}`;
+    try {
+      await writeFile(temp, text, { mode: 0o600, flag: "wx" });
+      await rename(temp, path);
+    } finally {
+      await rm(temp, { force: true });
+    }
+  }
 }
 
 function accessible(path: string, mode = constants.R_OK) {
@@ -135,6 +159,9 @@ export class Runtime {
   get hostCli() {
     return join(this.directory, HOST_CLI);
   }
+  get managedProfile() {
+    return join(this.storage, "profile");
+  }
   get piCli() {
     return join(this.directory, PI_CLI);
   }
@@ -142,11 +169,7 @@ export class Runtime {
     return hasRuntime(this.directory);
   }
 
-  async loginProviders(
-    node: string,
-    agentDirectory: string | undefined,
-    signal: AbortSignal,
-  ): Promise<LoginProvider[]> {
+  async loginProviders(node: string, agentDirectory: string, signal: AbortSignal): Promise<LoginProvider[]> {
     const { stdout } = await runNode(node, ["--input-type=module", "--eval", LIST_LOGIN_PROVIDERS], {
       cwd: this.directory,
       env: { ...runtimeEnv(node), PI_CODING_AGENT_DIR: agentDirectory, PI_OFFLINE: "1" },

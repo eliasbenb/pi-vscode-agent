@@ -25,7 +25,7 @@ This extension integrates Pi with VS Code's native Chat functionality. VS Code s
 | Tool calls                          |   ✅    |                                                                                                                                                                     |
 | Model selection                     |   ✅    |                                                                                                                                                                     |
 | Thinking levels                     |   ✅    |                                                                                                                                                                     |
-| Provider authentication             |   ✅    | Uses Pi's credentials.                                                                                                                                              |
+| Provider authentication             |   ✅    | Sign in once in VS Code; every host uses it.                                                                                                                        |
 | Conversation history                |   ✅    | Kept per VS Code workspace. Chats from the Pi CLI aren't listed.                                                                                                    |
 | Session deletion                    |   🟡    | Use `Pi: Delete a Pi Session`. Native Chat deletion is disabled due to potential session loss.                                                                      |
 | Checkpoint restore                  |   🟡    | Rewinds the conversation but not file edits.                                                                                                                        |
@@ -70,11 +70,12 @@ _✅ means the feature is supported natively through direct integration with VS 
 
 ### Setup Pi
 
-- **Already use Pi?** The extension picks up Pi's default profile in the workspace environment. To use another profile, set `piAgent.agentDirectory` to its absolute path on that machine. If the setting is blank, the extension honors `PI_CODING_AGENT_DIR` before falling back to Pi's default.
-- **Sign in from VS Code:** Run **Pi: Sign in to Pi** and choose a provider. You can also choose **Open Pi and run /login myself** to use Pi's own login picker.
-- **Use environment variables:** Set the provider's variables in the environment VS Code uses to launch Pi.
+By default, the extension manages Pi's profile for you, so you sign in once and every host uses it.
 
-Run **Pi: Restart Host** if you switch profiles, add new models, or change the provider environment variables used by the host. If another window still uses that same project host, close or disconnect Pi in that window first.
+- **Sign in:** Run **Pi: Sign in to Pi** and choose a provider, or choose **Open Pi and run /login myself**. When you exit Pi, the extension saves the sign-in in VS Code's secret storage on your computer. Pi on each host asks VS Code for it and never writes it to disk there. **Pi: Sign Out of a Provider** removes one.
+- **Settings and models:** Run **Pi: Open Profile Settings** to edit the managed `settings.json` or `models.json`. They're stored with your VS Code user data on your computer and copied to each host when Pi starts. Changes Pi makes to them on a host don't carry over.
+- **Use environment variables:** Set the provider's variables in the environment VS Code uses to launch Pi.
+- **Use your own Pi profile instead:** Set `piAgent.agentDirectory` to the absolute path of a Pi profile on the machine running Pi. Pi then uses that profile's credentials, settings, extensions, and skills, as it does in a terminal, and the managed profile is ignored.
 
 ### Set up Agents (optional)
 

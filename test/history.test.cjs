@@ -96,11 +96,12 @@ async function fixture(t) {
   const profile = path.join(root, "pi-profile");
   await mkdir(folder);
   const cli = path.join(root, "node_modules/pi-ahp/dist/bin/cli.js");
-  const run = (history, ...args) =>
+  const run = (history, ...args) => runWith({}, history, ...args);
+  const runWith = (extra, history, ...args) =>
     new Promise((resolve, reject) => {
       const child = spawn(process.execPath, ["--import", preload, cli, ...args], {
         cwd: folder,
-        env: { ...process.env, PI_CODING_AGENT_DIR: profile, PI_VSCODE_HISTORY: history },
+        env: { ...process.env, PI_CODING_AGENT_DIR: profile, PI_VSCODE_HISTORY: history, ...extra },
         stdio: ["pipe", "pipe", "pipe"],
       });
       let stdout = "";
@@ -111,7 +112,15 @@ async function fixture(t) {
       child.on("close", (code) => (code === 0 ? resolve(JSON.parse(stdout)) : reject(new Error(stderr))));
     });
   const workspace = (name) => path.join(root, "workspaceStorage", name, "pi-history", "folder-id");
-  return { root, folder, profile, run, folderWorkspace: workspace("folder"), fileWorkspace: workspace("file") };
+  return {
+    root,
+    folder,
+    profile,
+    run,
+    runWith,
+    folderWorkspace: workspace("folder"),
+    fileWorkspace: workspace("file"),
+  };
 }
 
 test("two workspaces that select the same folder cannot list or reopen each other's chats", async (t) => {
@@ -146,4 +155,14 @@ test("the host refuses to start without this workspace's history", async (t) => 
   const { run } = await fixture(t);
   await assert.rejects(run("", "list"), /PI_VSCODE_HISTORY must name this workspace's Pi history/);
   await assert.rejects(run("relative/history", "list"), /PI_VSCODE_HISTORY/);
+});
+
+test("a managed host refuses to start if pi-ahp bypasses the extension's credentials", async (t) => {
+  const { root, runWith, folderWorkspace } = await fixture(t);
+  const ahp = path.join(root, "ahp");
+  await mkdir(ahp);
+  await assert.rejects(
+    runWith({ PI_VSCODE_CREDENTIALS: "1", PI_AHP_DIR: ahp }, folderWorkspace, "list"),
+    /didn't use the extension's Pi credentials/,
+  );
 });

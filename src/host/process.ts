@@ -2,9 +2,18 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdir, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { probe } from "#/ahp/client";
 import { fileUriKey, LOOPBACK, pathKey, PiError, PortInUse, validPort, validToken } from "#/common";
+import {
+  BROKER_ENV,
+  BROKER_FILE,
+  connectBroker,
+  readBrokerEndpoint,
+  type BrokerConnection,
+  type CredentialSource,
+} from "#/host/broker";
 import { closed, runtimeEnv, type Exit } from "#/host/node";
 
 export interface LaunchOptions {
@@ -14,7 +23,9 @@ export interface LaunchOptions {
   cwd: string;
   stateDir: string;
   history: string;
-  agentDirectory?: string;
+  agentDirectory: string;
+  /** Serve Pi's credentials from VS Code instead of the profile's auth.json. */
+  credentials?: CredentialSource;
   port: number;
   token: string;
   signal: AbortSignal;
@@ -31,6 +42,7 @@ export async function startHost({
   stateDir,
   history,
   agentDirectory,
+  credentials,
   port,
   token,
   signal,
@@ -47,6 +59,8 @@ export async function startHost({
   });
   await mkdir(stateDir, { recursive: true, mode: 0o700 });
   await mkdir(history, { recursive: true, mode: 0o700 });
+  await mkdir(agentDirectory, { recursive: true, mode: 0o700 });
+  await rm(join(stateDir, BROKER_FILE), { force: true });
   const path = join(stateDir, "settings.json");
   const savePort = async (port: number) => {
     const temp = `${path}.${randomUUID()}`;
@@ -70,7 +84,8 @@ export async function startHost({
         ...runtimeEnv(node),
         PI_AHP_DIR: stateDir,
         PI_VSCODE_HISTORY: history,
-        PI_CODING_AGENT_DIR: agentDirectory ?? process.env.PI_CODING_AGENT_DIR,
+        PI_CODING_AGENT_DIR: agentDirectory,
+        [BROKER_ENV]: credentials ? "1" : undefined,
         PI_VSCODE_LEASE: lease?.directory,
         PI_VSCODE_GENERATION: lease?.generation,
         PI_VSCODE_REMOTE: remote ? "1" : undefined,
@@ -99,8 +114,13 @@ export async function startHost({
         clearTimeout(timer);
       }
     })());
+  // Pi asks for credentials while it starts, before it listens.
+  const brokered = credentials && attachBroker(stateDir, credentials, exit, signal);
+  brokered?.catch(() => {});
+  let broker: BrokerConnection | undefined;
   try {
     const boundPort = await waitForListener(child, exit, port, token, signal);
+    broker = await brokered;
     const health = await probe(boundPort, token, signal);
     if (fileUriKey(health.defaultDirectory) !== pathKey(directory))
       throw new PiError("Pi started in a different folder. Run Pi: Restart Host.");
@@ -113,10 +133,27 @@ export async function startHost({
       child.stderr?.destroy();
       child.unref();
     };
-    return { exit, stop, detach, health, port: boundPort };
+    return { exit, stop, detach, health, port: boundPort, broker };
   } catch (error) {
+    void brokered?.then(
+      (connection) => connection.close(),
+      () => {},
+    );
     await stop();
     throw error;
+  }
+}
+
+async function attachBroker(directory: string, source: CredentialSource, exit: Promise<Exit>, signal: AbortSignal) {
+  let exited = false;
+  void exit.then(() => (exited = true));
+  const deadline = AbortSignal.any([signal, AbortSignal.timeout(30000)]);
+  for (;;) {
+    const endpoint = await readBrokerEndpoint(directory);
+    if (endpoint) return connectBroker(endpoint, source, signal);
+    if (exited) throw new PiError("Pi stopped before it could connect. Run Pi: Restart Host.");
+    deadline.throwIfAborted();
+    await delay(50, undefined, { signal: deadline });
   }
 }
 

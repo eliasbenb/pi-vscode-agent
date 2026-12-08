@@ -26,10 +26,11 @@ export async function withDesktopLock<T>(
   root: vscode.Uri,
   signal: AbortSignal,
   work: (tx: DesktopTransaction) => Promise<T>,
+  name = "settings.lock",
 ) {
   const fs = vscode.workspace.fs;
   const id = `claim-${randomUUID()}`;
-  const lock = child(root, "settings.lock");
+  const lock = child(root, name);
   const staging = child(root, id);
   const candidate = child(staging, id);
   const own = child(lock, id);
@@ -41,7 +42,7 @@ export async function withDesktopLock<T>(
   try {
     while (!acquired) {
       if (signal.aborted) signal.throwIfAborted();
-      if (deadline.aborted) throw new PiError("Another window is changing User Settings. Try again in a moment.");
+      if (deadline.aborted) throw new PiError("Another Pi window is busy. Try again in a moment.");
       await fs.writeFile(candidate, new Uint8Array());
       const { mtime } = await fs.stat(candidate);
       const sampled = performance.now();
@@ -67,7 +68,7 @@ export async function withDesktopLock<T>(
         const now = () => mtime + performance.now() - sampled;
         const assertHeld = async () => {
           if (!(await ifPresent(fs.stat(own))) || now() - mtime >= DESKTOP_TTL)
-            throw new PiError("Pi couldn't finish the User Settings change. Check the host list and try again.");
+            throw new PiError("Pi took too long and another window may have taken over. Try again.");
         };
         const check = () => {
           signal.throwIfAborted();

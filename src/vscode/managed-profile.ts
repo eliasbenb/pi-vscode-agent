@@ -1,0 +1,128 @@
+import { randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
+import * as vscode from "vscode";
+import { isRecord, PiError } from "#/common";
+import { type CredentialSource, type HeldCredentials } from "#/host/broker";
+import { PROFILE_FILES, type ProfileFiles } from "#/host/runtime";
+import { child, DESKTOP_TTL, ifPresent, withDesktopLock } from "#/vscode/desktop-lock";
+
+const SECRET = "pi.credentials";
+const REVISION = "credentials.revision";
+const LOCK = "credentials.lock";
+/** How long to wait for another window's secret write to reach this one. */
+const PROPAGATION = 5000;
+
+type Auth = Record<string, unknown>;
+interface Stored {
+  revision: string;
+  auth: Auth;
+}
+
+function parseAuth(text: string): Auth {
+  const value: unknown = JSON.parse(text);
+  if (!isRecord(value)) throw new Error("Pi's credentials must be a JSON object");
+  return value;
+}
+
+function parseStored(text: string | undefined): Stored | undefined {
+  if (!text) return;
+  const value: unknown = JSON.parse(text);
+  if (isRecord(value) && typeof value.revision === "string" && isRecord(value.auth))
+    return { revision: value.revision, auth: value.auth };
+  throw new PiError("Pi's saved credentials are unreadable. Sign in to Pi again.");
+}
+
+/**
+ * The managed Pi profile, owned by the desktop: credentials in VS Code's secret storage, and settings and
+ * models in Pi's folder next to User Settings. Every window and remote sees the same copy.
+ */
+export class ManagedProfile implements CredentialSource {
+  readonly folder: vscode.Uri;
+
+  constructor(
+    private readonly secrets: vscode.SecretStorage,
+    private readonly root: vscode.Uri,
+  ) {
+    this.folder = child(root, "profile");
+  }
+
+  private async revision() {
+    const data = await ifPresent(vscode.workspace.fs.readFile(child(this.root, REVISION)));
+    return data && Buffer.from(data).toString("utf8");
+  }
+
+  /** Secret storage reaches other windows asynchronously; the revision file on disk says what's current. */
+  private async current(signal: AbortSignal) {
+    const expected = await this.revision();
+    const deadline = Date.now() + PROPAGATION;
+    for (;;) {
+      const stored = parseStored(await this.secrets.get(SECRET));
+      if (stored?.revision === expected || Date.now() >= deadline) return stored;
+      await delay(100, undefined, { signal });
+    }
+  }
+
+  async read(signal: AbortSignal) {
+    const stored = await this.current(signal);
+    return stored && JSON.stringify(stored.auth);
+  }
+
+  lock(signal: AbortSignal) {
+    const granted = Promise.withResolvers<HeldCredentials>();
+    const done = withDesktopLock(
+      this.root,
+      signal,
+      async (tx) => {
+        const stored = await this.current(signal);
+        const decision = Promise.withResolvers<string | undefined>();
+        const release = () => decision.resolve(undefined);
+        const expiry = setTimeout(release, DESKTOP_TTL - 5000);
+        signal.addEventListener("abort", release, { once: true });
+        if (signal.aborted) release();
+        granted.resolve({
+          text: stored && JSON.stringify(stored.auth),
+          commit: async (next) => {
+            decision.resolve(next);
+            await done;
+          },
+        });
+        const next = await decision.promise;
+        clearTimeout(expiry);
+        signal.removeEventListener("abort", release);
+        if (next === undefined) return;
+        const revision = randomUUID();
+        const auth = parseAuth(next);
+        await tx.assertHeld();
+        await this.secrets.store(SECRET, JSON.stringify({ revision, auth }));
+        await vscode.workspace.fs.writeFile(child(this.root, REVISION), Buffer.from(revision, "utf8"));
+      },
+      LOCK,
+    );
+    done.catch((error: unknown) => granted.reject(error));
+    return granted.promise;
+  }
+
+  async update(change: (auth: Auth) => Auth | undefined, signal: AbortSignal) {
+    const held = await this.lock(signal);
+    let next: Auth | undefined;
+    try {
+      next = change(held.text ? parseAuth(held.text) : {});
+    } finally {
+      await held.commit(next && JSON.stringify(next));
+    }
+  }
+
+  async providers(signal: AbortSignal) {
+    const text = await this.read(signal);
+    return Object.keys(text ? parseAuth(text) : {}).sort();
+  }
+
+  async files(): Promise<ProfileFiles> {
+    const files: ProfileFiles = {};
+    for (const name of PROFILE_FILES) {
+      const data = await ifPresent(vscode.workspace.fs.readFile(child(this.folder, name)));
+      if (data) files[name] = Buffer.from(data).toString("utf8");
+    }
+    return files;
+  }
+}

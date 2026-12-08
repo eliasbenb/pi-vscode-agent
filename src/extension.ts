@@ -1,7 +1,7 @@
-import { mkdir, realpath } from "node:fs/promises";
-import { basename } from "node:path";
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, stat } from "node:fs/promises";
+import { basename, join } from "node:path";
 import * as vscode from "vscode";
-import { LOOPBACK, PiError, PortInUse } from "#/common";
+import { isRecord, LOOPBACK, PiError, PortInUse } from "#/common";
 import { AGENTS_HOSTS_KEY } from "#/connection/agents-window";
 import { FORWARDING_SETTING, type EditorEndpoint } from "#/connection/forwarding";
 import { type Host } from "#/connection/registration";
@@ -9,10 +9,12 @@ import { fingerprint } from "#/connection/registration-plan";
 import { FailureStreak } from "#/host/lease-policy";
 import { HostLifecycle } from "#/host/lifecycle";
 import { assertRuntimeIdle, Project, type HostLease } from "#/host/project";
-import { findNode, Runtime, selectAgentDirectory } from "#/host/runtime";
+import { findNode, PROFILE_FILES, Runtime, selectAgentDirectory, writeManagedProfile } from "#/host/runtime";
 import { AHP_VERSION, PI_VERSION } from "#/host/versions";
 import { confirmSessionDeletion, setupAgentsWindow } from "#/vscode/connection-ui";
+import { child, ifPresent } from "#/vscode/desktop-lock";
 import { chooseLogin } from "#/vscode/login";
+import { ManagedProfile } from "#/vscode/managed-profile";
 import {
   askForwardedPort,
   askPort,
@@ -34,7 +36,7 @@ interface Connection {
   folder: vscode.WorkspaceFolder;
   scope: HostLifecycle;
   host: HostLease;
-  /** The Pi profile this host was started with. */
+  /** The Pi profile this host was started with, or undefined for the managed profile. */
   profile: string | undefined;
   settings: DesktopSettings;
   project: Project;
@@ -54,6 +56,7 @@ class PiExtension {
   private scope?: HostLifecycle;
   private connection?: Connection;
   private saved: Preferences;
+  private readonly logins = new Set<string>();
 
   constructor(private readonly context: vscode.ExtensionContext) {
     this.runtime = new Runtime(context.globalStorageUri.fsPath);
@@ -84,6 +87,8 @@ class PiExtension {
       this.output,
       command("setup", () => this.connect("setup")),
       command("login", () => this.login()),
+      command("signOut", () => this.signOut()),
+      command("openProfile", () => this.openProfile()),
       command("restartHost", () => this.connect("restart")),
       command("update", () => this.connect("update")),
       command("listenerPort", () => this.changePort()),
@@ -268,6 +273,7 @@ class PiExtension {
       return;
     if (!(await this.consent())) return;
     const settings = await DesktopSettings.open(this.context.globalState, mode !== "restore");
+    const managed = profile ? undefined : new ManagedProfile(this.context.secrets, settings.shared);
     const checkWorkspace = async (signal: AbortSignal) => {
       signal.throwIfAborted();
       checkChat();
@@ -285,10 +291,12 @@ class PiExtension {
         () =>
           scope.run(async (signal) => {
             await checkWorkspace(signal);
+            if (managed) await writeManagedProfile(this.runtime.managedProfile, await managed.files());
             return (scope.lease = await project.connect({
               node: node.node,
               preload: this.context.asAbsolutePath("dist/host-preload.mjs"),
               profile,
+              credentials: managed,
               port,
               remote,
               authority: remote ? folder.uri.authority : undefined,
@@ -495,6 +503,11 @@ class PiExtension {
       );
   }
 
+  private async managedProfile() {
+    const settings = this.connection?.settings ?? (await DesktopSettings.open(this.context.globalState, false));
+    return new ManagedProfile(this.context.secrets, settings.shared);
+  }
+
   private async login() {
     checkTrust();
     const folder = this.connection?.folder ?? (await selectFolder(this.saved.folder, true));
@@ -503,27 +516,121 @@ class PiExtension {
     const signal = this.lifetime.signal;
     const { node } = await findNode(this.runtime.storage, signal);
     const profile = agentDirectory();
-    const providers = await this.runtime.loginProviders(node, profile, signal).catch(() => []);
-    signal.throwIfAborted();
-    const login = await chooseLogin(providers);
-    if (!login) return;
-    signal.throwIfAborted();
-    checkTrust();
-    if (!hasFolder(folder)) throw new PiError("Reopen the project folder to sign in.");
-    vscode.window
-      .createTerminal({
+    const managed = profile ? undefined : await this.managedProfile();
+    // Pi signs in to a throwaway profile; the extension then takes the credentials into secret storage.
+    const directory = profile ?? (await this.loginProfile(managed!));
+    let handedOff = false;
+    try {
+      const providers = await this.runtime.loginProviders(node, directory, signal).catch(() => []);
+      signal.throwIfAborted();
+      const login = await chooseLogin(providers);
+      if (!login) return;
+      signal.throwIfAborted();
+      checkTrust();
+      if (!hasFolder(folder)) throw new PiError("Reopen the project folder to sign in.");
+      const terminal = vscode.window.createTerminal({
         name: "Pi Login",
         cwd: folder.uri,
         shellPath: node,
         shellArgs: [this.runtime.piCli, ...login.args],
-        env: { NODE_OPTIONS: null, NODE_PATH: null, PI_CODING_AGENT_DIR: profile ?? null },
-      })
-      .show();
-    void vscode.window.showInformationMessage(
-      login.manual
-        ? "Run /login in the Pi terminal, then exit and run Pi: Restart Host."
-        : "Finish signing in, then run Pi: Restart Host to refresh the model list.",
+        env: { NODE_OPTIONS: null, NODE_PATH: null, PI_CODING_AGENT_DIR: directory },
+      });
+      if (managed) {
+        const closed = vscode.window.onDidCloseTerminal((closing) => {
+          if (closing !== terminal) return;
+          closed.dispose();
+          void this.enqueue(() => this.importLogin(directory, managed));
+        });
+        this.context.subscriptions.push(closed);
+        handedOff = true;
+      }
+      terminal.show();
+      const finish = managed ? "then exit Pi or close the terminal" : "then run Pi: Restart Host";
+      void vscode.window.showInformationMessage(
+        login.manual ? `Run /login in the Pi terminal, ${finish}.` : `Finish signing in, ${finish}.`,
+      );
+    } finally {
+      if (managed && !handedOff) await this.discardLogin(directory);
+    }
+  }
+
+  private async loginProfile(managed: ManagedProfile) {
+    for (const name of await readdir(this.runtime.storage)) {
+      const path = join(this.runtime.storage, name);
+      // A window that closed mid-login can leave one behind.
+      if (name.startsWith("login-") && Date.now() - (await stat(path)).mtimeMs > 86_400_000)
+        await rm(path, { recursive: true, force: true });
+    }
+    const directory = await mkdtemp(join(this.runtime.storage, "login-"));
+    this.logins.add(directory);
+    await writeManagedProfile(directory, await managed.files());
+    return directory;
+  }
+
+  private async discardLogin(directory: string) {
+    this.logins.delete(directory);
+    await rm(directory, { recursive: true, force: true });
+  }
+
+  private async importLogin(directory: string, managed: ManagedProfile) {
+    try {
+      const text = await readFile(join(directory, "auth.json"), "utf8").catch(() => undefined);
+      const signedIn: unknown = text ? JSON.parse(text) : {};
+      if (!isRecord(signedIn) || !Object.keys(signedIn).length) return;
+      await managed.update((auth) => ({ ...auth, ...signedIn }), this.lifetime.signal);
+      this.notice(
+        vscode.window.showInformationMessage(
+          "Pi saved your sign-in for every workspace. Restart the host to refresh the model list.",
+          "Restart Host",
+        ),
+        { "Restart Host": () => vscode.commands.executeCommand("piAgent.restartHost") },
+      );
+    } finally {
+      await this.discardLogin(directory);
+    }
+  }
+
+  private async signOut() {
+    checkTrust();
+    if (agentDirectory()) throw new PiError("Pi uses the profile in piAgent.agentDirectory. Sign out with Pi there.");
+    const managed = await this.managedProfile();
+    const providers = await managed.providers(this.lifetime.signal);
+    if (!providers.length) {
+      void vscode.window.showInformationMessage("Pi isn't signed in to any provider.");
+      return;
+    }
+    const provider = await vscode.window.showQuickPick(providers, { title: "Sign out of a provider" });
+    if (!provider) return;
+    await managed.update(
+      (auth) => Object.fromEntries(Object.entries(auth).filter(([id]) => id !== provider)),
+      this.lifetime.signal,
     );
+    this.notice(
+      vscode.window.showInformationMessage(
+        `Pi signed out of ${provider}. Restart the host to apply it.`,
+        "Restart Host",
+      ),
+      { "Restart Host": () => vscode.commands.executeCommand("piAgent.restartHost") },
+    );
+  }
+
+  private async openProfile() {
+    checkTrust();
+    const profile = agentDirectory();
+    if (profile) {
+      void vscode.window.showInformationMessage(`Pi uses the profile at ${profile}. Edit its files there.`);
+      return;
+    }
+    const managed = await this.managedProfile();
+    const name = await vscode.window.showQuickPick([...PROFILE_FILES], { title: "Open a Pi profile file" });
+    if (!name) return;
+    const uri = child(managed.folder, name);
+    if (!(await ifPresent(vscode.workspace.fs.stat(uri)))) {
+      await vscode.workspace.fs.createDirectory(managed.folder);
+      await vscode.workspace.fs.writeFile(uri, Buffer.from("{}\n", "utf8"));
+    }
+    await vscode.window.showTextDocument(uri);
+    void vscode.window.showInformationMessage("Every workspace uses this file. Run Pi: Restart Host after saving.");
   }
 
   private async changePort() {
@@ -566,6 +673,7 @@ class PiExtension {
       [
         `Environment: VS Code ${vscode.version}, ${this.environmentLabel}, trusted: ${vscode.workspace.isTrusted}.`,
         `Managed runtime: ${(await this.runtime.installed()) ? RUNTIME_LABEL : "not installed"}. Storage: ${this.runtime.storage}`,
+        `Pi profile: ${agentDirectory() ?? `managed (${this.runtime.managedProfile}; credentials in VS Code's secret storage)`}`,
         current
           ? `Project: ${current.folder.uri.fsPath}\nChat history: ${current.project.history}\nListener: ${LOOPBACK}:${current.host.port}. Chat host: ${current.registration.name} at ${current.registration.address} (${current.endpoint.method}).`
           : "No active managed Chat registration.",
@@ -613,6 +721,7 @@ class PiExtension {
 
   async deactivate() {
     this.lifetime.abort();
+    await Promise.allSettled([...this.logins].map((directory) => this.discardLogin(directory)));
     await this.disconnect().catch(() => {});
   }
 }

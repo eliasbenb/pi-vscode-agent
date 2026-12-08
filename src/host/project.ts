@@ -4,6 +4,7 @@ import { basename, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { probe } from "#/ahp/client";
 import { fileUriKey, isRecord, pathKey, PiError, PortInUse, validPort, validToken } from "#/common";
+import { connectBroker, readBrokerEndpoint, type CredentialSource } from "#/host/broker";
 import { isLeaseHost } from "#/host/identity";
 import { FailureStreak, LEASE_HEARTBEAT, LEASE_TTL, WINDOW_MARKER } from "#/host/lease-policy";
 import { withLock } from "#/host/locks";
@@ -88,7 +89,9 @@ async function retire(directory: string, signal: AbortSignal) {
 interface Options {
   node: string;
   preload: string;
+  /** A Pi profile on this machine. Without one, Pi uses the extension's managed profile and `credentials`. */
   profile?: string;
+  credentials?: CredentialSource;
   port?: number;
   remote: boolean;
   /** The window's remote authority, so the host can read the window's `vscode-remote:` URIs. */
@@ -142,6 +145,8 @@ export class Project {
     const directory = join(this.directory, "live");
     const member = join(directory, `window-${randomUUID()}`);
     const profile = options.profile ?? "";
+    const credentials = options.profile ? undefined : options.credentials;
+    if (!options.profile && !credentials) throw new Error("A managed profile needs a credential source");
     const lease = await this.runtime.withInstallation(options.signal, (guard) =>
       withLock(this.directory, guard, async (signal) => {
         if (!(await this.runtime.installed())) throw new PiError("The runtime was removed. Run Pi: Set up Pi.");
@@ -165,9 +170,20 @@ export class Project {
           const health = await probe(port, token, signal);
           if (fileUriKey(health.defaultDirectory) !== pathKey(this.cwd))
             throw new PiError("The running Pi host is for a different folder.");
-          signal.throwIfAborted();
-          await writeFile(member, "", { flag: "wx", mode: 0o600 });
-          return { port, token, health, reused: true };
+          let broker;
+          if (credentials) {
+            const endpoint = await readBrokerEndpoint(join(this.directory, "ahp"));
+            if (!endpoint) throw new PiError("Pi's credential channel isn't available. Run Pi: Restart Host.");
+            broker = await connectBroker(endpoint, credentials, signal);
+          }
+          try {
+            signal.throwIfAborted();
+            await writeFile(member, "", { flag: "wx", mode: 0o600 });
+          } catch (error) {
+            broker?.close();
+            throw error;
+          }
+          return { port, token, health, broker, reused: true };
         }
         await retire(directory, signal);
         await mkdir(directory, { mode: 0o700 });
@@ -185,7 +201,8 @@ export class Project {
               cwd: this.cwd,
               stateDir: join(this.directory, "ahp"),
               history: this.history,
-              agentDirectory: options.profile,
+              agentDirectory: options.profile ?? this.runtime.managedProfile,
+              credentials,
               port,
               token,
               signal,
@@ -203,16 +220,17 @@ export class Project {
               child = await launch(0);
             }
             signal.throwIfAborted();
-            const { port, health } = child;
+            const { port, health, broker } = child;
             // Write reuse metadata only after the listener authenticated and reported this project.
             await save(identityPath, { token, port });
             await save(join(directory, "host.json"), { token, port, profile, remote: options.remote });
             child.detach();
-            return { port, token, health, reused: false };
+            return { port, token, health, broker, reused: false };
           } finally {
             clearInterval(renew);
           }
         } catch (error) {
+          child?.broker?.close();
           await child?.stop();
           await retire(directory, AbortSignal.timeout(10_000));
           throw error;
@@ -241,11 +259,15 @@ export class Project {
         });
     }, LEASE_HEARTBEAT);
     timer.unref();
+    void lease.broker?.closed.then(() => {
+      if (!closed && !options.signal.aborted) options.onFailure(new PiError("Pi disconnected. Run Pi: Restart Host."));
+    });
     return {
       ...lease,
       release: async (forget = false) => {
         closed = true;
         clearInterval(timer);
+        lease.broker?.close();
         await check;
         await withLock(this.directory, AbortSignal.timeout(12_000), async (signal) => {
           // If the lease expired and the directory was reused, this window's marker will not exist.

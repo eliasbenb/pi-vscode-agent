@@ -43,6 +43,7 @@ async function launch(t) {
     cwd,
     stateDir: path.join(cwd, "state"),
     history: path.join(cwd, "workspace storage", "history"),
+    agentDirectory: path.join(cwd, "Pi profile"),
     port: server.port,
     token: randomBytes(32).toString("base64url"),
     signal: AbortSignal.timeout(30000),
@@ -59,10 +60,10 @@ test("parse only valid loopback port numbers", () => {
   }
 });
 
-test("use an explicit absolute Pi profile or inherit the host's profile", () => {
+test("use an explicit absolute Pi profile, or the managed profile when blank", () => {
   const profile = path.resolve("existing Pi profile");
-  assert.equal(selectAgentDirectory(profile, "~/agent"), profile);
-  assert.equal(selectAgentDirectory("", "~/agent"), "~/agent");
+  assert.equal(selectAgentDirectory(profile), profile);
+  assert.equal(selectAgentDirectory(" "), undefined);
   assert.throws(() => selectAgentDirectory("project-relative"), /absolute path/);
 });
 
@@ -147,6 +148,7 @@ test("two project hosts coexist; two windows for one project share the listener 
     project.connect({
       node: options.node,
       preload: options.preload,
+      profile: options.agentDirectory,
       remote: true,
       signal: options.signal,
       onFailure: assert.fail,
@@ -196,6 +198,7 @@ test("two workspaces that select the same folder never share a host or its histo
     project.connect({
       node: options.node,
       preload: options.preload,
+      profile: options.agentDirectory,
       remote: false,
       signal: options.signal,
       onFailure: assert.fail,
@@ -215,6 +218,36 @@ test("two workspaces that select the same folder never share a host or its histo
   }
 });
 
+test("a managed profile attaches every window to the host's credential broker", async (t) => {
+  const options = await launch(t);
+  const runtime = new Runtime(path.join(options.cwd, "storage"));
+  t.mock.method(runtime, "installed", async () => true);
+  Object.defineProperty(runtime, "hostCli", { value: options.cli });
+  const project = await Project.open(runtime, options.cwd, workspaceStorage(options));
+  const credentials = { read: async () => "{}", lock: async () => ({ text: "{}", commit: async () => {} }) };
+  const connect = (extra) =>
+    project.connect({
+      node: options.node,
+      preload: options.preload,
+      remote: false,
+      signal: options.signal,
+      onFailure: assert.fail,
+      ...extra,
+    });
+  await assert.rejects(connect({}), /credential source/);
+  const [first, second] = await Promise.all([connect({ credentials }), connect({ credentials })]);
+  try {
+    assert.notEqual(first.reused, second.reused);
+    assert(first.broker && second.broker);
+    const ahp = path.join(project.directory, "ahp");
+    assert.equal(await readFile(path.join(ahp, "profile-path"), "utf8"), runtime.managedProfile);
+    if (process.platform !== "win32") assert.equal((await stat(path.join(ahp, "broker.json"))).mode & 0o777, 0o600);
+    await assert.rejects(connect({ profile: options.agentDirectory }), /different settings/);
+  } finally {
+    await Promise.all([first.release(), second.release()]);
+  }
+});
+
 test("a project recovers from an expired lease even if its old host metadata is unreadable", async (t) => {
   const options = await launch(t);
   const runtime = new Runtime(path.join(options.cwd, "storage"));
@@ -225,6 +258,7 @@ test("a project recovers from an expired lease even if its old host metadata is 
     project.connect({
       node: options.node,
       preload: options.preload,
+      profile: options.agentDirectory,
       remote: false,
       signal: options.signal,
       onFailure: assert.fail,
@@ -255,6 +289,7 @@ test("a previously used automatic port can be replaced without reusing another l
     project.connect({
       node: options.node,
       preload: options.preload,
+      profile: options.agentDirectory,
       remote: false,
       port,
       signal: options.signal,
@@ -381,11 +416,22 @@ test(
       await mkdir(agentDirectory);
       const model = await fakeModel();
       t.after(model.stop);
+      const { apiKey, ...keyless } = model.provider;
+      let vault = JSON.stringify({ local: { type: "api_key", key: apiKey } });
+      const credentials = {
+        read: async () => vault,
+        lock: async () => ({
+          text: vault,
+          commit: async (next) => {
+            if (next !== undefined) vault = next;
+          },
+        }),
+      };
       await writeFile(
         path.join(agentDirectory, "models.json"),
         JSON.stringify({
           providers: {
-            local: model.provider,
+            local: keyless,
             "fixture-login": { name: "Fixture Login", oauth: "radius", baseUrl: model.provider.baseUrl },
           },
         }),
@@ -413,7 +459,7 @@ test(
         `${JSON.stringify({ ...header, id: otherId, cwd: otherProject })}\n`,
       );
       const start = (port = options.port) =>
-        startHost({ ...options, port, signal, node, cli, agentDirectory, remote: true });
+        startHost({ ...options, port, signal, node, cli, agentDirectory, credentials, remote: true });
       const host = await start(0);
       options.port = host.port;
       assert.equal(JSON.parse(await readFile(path.join(options.stateDir, "settings.json"), "utf8")).port, host.port);
@@ -526,6 +572,7 @@ test(
         node,
         cli,
         agentDirectory,
+        credentials,
         remote: true,
         stateDir: path.join(options.cwd, "other-state"),
         history: path.join(options.cwd, "other workspace storage", "history"),
@@ -542,6 +589,7 @@ test(
         await other.stop();
       }
       await assert.rejects(readdir(path.join(agentDirectory, "sessions")), { code: "ENOENT" });
+      await assert.rejects(stat(path.join(agentDirectory, "auth.json")), { code: "ENOENT" });
       await runtime.withInstallation(signal, () => runtime.uninstall());
       assert.equal(await runtime.installed(), false);
     }
