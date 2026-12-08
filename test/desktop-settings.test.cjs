@@ -7,6 +7,7 @@ const { test } = require("node:test");
 const { parse } = require("jsonc-parser");
 const { HOSTS_KEY, SYNC_KEY, ENABLED_KEY } = require("#/connection/registration");
 const { AGENTS_HOSTS_KEY } = require("#/connection/agents-window");
+const { RegistrationConflict } = require("#/connection/registration-plan");
 
 const userHost = { name: "User", address: "example.test:4040", note: "keep me" };
 const host = (name, port) => ({ name, address: `127.0.0.1:${port}`, connectionToken: name.repeat(3) });
@@ -248,8 +249,16 @@ test("discard crashed registrations, preserve user edits and never take over a c
   await d.reset([userHost, edited]);
   assert.equal(await live.remove(), true);
   const second = await d.settings();
-  await assert.rejects(second.register(host("another", 9001), signal()), /uses this Pi connection token or address/);
+  const another = host("another", 9001);
+  const conflict = await second.register(another, signal()).then(
+    () => undefined,
+    (error) => error,
+  );
+  assert(conflict instanceof RegistrationConflict);
   assert.deepEqual(await d.list(), [userHost, edited]);
+  // Only after the person agrees does the entry go, and nothing else with it.
+  await second.register(another, signal(), new Set(conflict.entries.map(({ key }) => key)));
+  assert.deepEqual(await d.list(), [userHost, another]);
 });
 
 test("cleanup will not guess which of two identical entries is user-owned", async (t) => {

@@ -197,7 +197,12 @@ export class DesktopSettings {
     }
   }
 
-  private async reconcile(tx: DesktopTransaction, next?: Host, release = false) {
+  private async reconcile(
+    tx: DesktopTransaction,
+    next?: Host,
+    release = false,
+    replace: ReadonlySet<string> = new Set(),
+  ) {
     const records = await this.records(tx);
     const own = records.find((entry) => entry.uri.toString() === this.owner.toString());
     if (release && own) {
@@ -206,7 +211,7 @@ export class DesktopSettings {
     }
     let before = await read(this.user);
     const list = array(before, HOSTS_KEY);
-    const plan = planRegistration(list, records, next);
+    const plan = planRegistration(list, records, next, replace);
     if (plan.registration) {
       await this.waitForHostList(list);
       await this.exclude(tx, HOSTS_KEY);
@@ -238,10 +243,11 @@ export class DesktopSettings {
     return plan;
   }
 
-  register(host: Host, signal: AbortSignal) {
+  /** `replace` names entries (by their `BlockingEntry.key`) the person agreed to remove to make room. */
+  register(host: Host, signal: AbortSignal, replace: ReadonlySet<string> = new Set()) {
     return this.transaction(signal, async (tx) => {
       checkChat();
-      const plan = await this.reconcile(tx, host);
+      const plan = await this.reconcile(tx, host, false, replace);
       await this.waitForHostList(plan.entries);
       this.nextSweep = tx.now() + 10_000;
       return plan.registration!;

@@ -7,7 +7,7 @@ import { isRecord, LOOPBACK, PiError } from "#/common";
 import { AGENTS_HOSTS_KEY } from "#/connection/agents-window";
 import { FORWARDING_SETTING, type EditorEndpoint } from "#/connection/forwarding";
 import { type Host } from "#/connection/registration";
-import { fingerprint } from "#/connection/registration-plan";
+import { fingerprint, RegistrationConflict } from "#/connection/registration-plan";
 import { FailureStreak } from "#/host/lease-policy";
 import { HostLifecycle } from "#/host/lifecycle";
 import { assertRuntimeIdle, Project, type HostLease } from "#/host/project";
@@ -376,13 +376,15 @@ class PiExtension {
       };
       const registration = await scope.run(async (signal) => {
         await checkWorkspace(signal);
-        const registration = await settings.register(
+        const registration = await this.registerHost(
+          settings,
           {
             name: basename(project.cwd).trim() || folder.name || "Project",
             address: endpoint.address,
             connectionToken: host.token,
           },
           signal,
+          mode !== "restore",
         );
         signal.throwIfAborted();
         await this.save({
@@ -650,6 +652,33 @@ class PiExtension {
       this.lifetime.signal,
     );
     this.offerRestart(`Pi signed out of ${provider}.`);
+  }
+
+  /**
+   * Pi only removes Chat entries it can prove it wrote. When another entry is in the way and no running
+   * window owns it, the person decides, because an entry they wrote may matter to them.
+   */
+  private async registerHost(settings: DesktopSettings, host: Host, signal: AbortSignal, interactive: boolean) {
+    try {
+      return await settings.register(host, signal);
+    } catch (error) {
+      if (!(error instanceof RegistrationConflict)) throw error;
+      if (!interactive) throw new PiError(`${error.message} Run Pi: Set Up Chat to choose whether to replace it.`);
+      const replace = "Replace Entry";
+      const them = error.entries.length === 1 ? "it" : "them";
+      const listed = error.entries.map(({ name, address }) => `"${name}" at ${address}`).join("\n");
+      const choice = await vscode.window.showWarningMessage(
+        "A Chat host entry is in Pi's way.",
+        {
+          modal: true,
+          detail: `${listed}\n\nNo running Pi window owns ${them}. It's probably left over from an earlier Pi version or a window that closed unexpectedly. Replacing ${them} removes ${them} from User Settings.`,
+        },
+        replace,
+      );
+      if (choice !== replace) throw new PiError("Pi wasn't set up because a Chat host entry is in the way.");
+      signal.throwIfAborted();
+      return settings.register(host, signal, new Set(error.entries.map(({ key }) => key)));
+    }
   }
 
   private async importProfile() {
