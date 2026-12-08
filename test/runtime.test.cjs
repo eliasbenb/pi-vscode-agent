@@ -313,7 +313,7 @@ test("a previously used automatic port can be replaced without reusing another l
   }
 });
 
-async function vscodeExchange({ port, token }, clientName, requests, turnChannel) {
+async function vscodeExchange({ port, token }, clientName, requests, { turnChannel, reconnectFirst } = {}) {
   const ws = new WebSocket(`ws://127.0.0.1:${port}/?tkn=${token}`);
   const replies = [];
   const actions = [];
@@ -322,22 +322,21 @@ async function vscodeExchange({ port, token }, clientName, requests, turnChannel
       const timer = setTimeout(() => reject(new Error("Pi did not answer the test client")), 5000);
       ws.on("error", reject);
       ws.once("close", () => clearTimeout(timer));
-      ws.once("open", () =>
-        ws.send(
-          JSON.stringify({
-            jsonrpc: "2.0",
-            id: 1,
-            method: "initialize",
-            params: {
-              channel: "ahp-root://",
-              clientId: randomUUID(),
-              protocolVersions: ["1.1.0"],
-              clientInfo: { name: clientName },
-              initialSubscriptions: ["ahp-root://"],
-            },
-          }),
-        ),
-      );
+      const clientId = randomUUID();
+      const channel = "ahp-root://";
+      const send = (id, method, params) => ws.send(JSON.stringify({ jsonrpc: "2.0", id, method, params }));
+      const initialize = () =>
+        send(1, "initialize", {
+          channel,
+          clientId,
+          protocolVersions: ["1.1.0"],
+          clientInfo: { name: clientName },
+          initialSubscriptions: [channel],
+        });
+      ws.once("open", () => {
+        if (reconnectFirst) send(0, "reconnect", { channel, clientId, lastSeenServerSeq: 0, subscriptions: [channel] });
+        else initialize();
+      });
       ws.on("message", (data) => {
         const text = Buffer.isBuffer(data) ? data : Array.isArray(data) ? Buffer.concat(data) : Buffer.from(data);
         const response = JSON.parse(text.toString("utf8"));
@@ -349,6 +348,10 @@ async function vscodeExchange({ port, token }, clientName, requests, turnChannel
         if (action) {
           actions.push(action);
           if (action.type === "chat/turnComplete") resolve([...replies, actions]);
+        }
+        if (reconnectFirst && response.id === 0) {
+          if (response.error?.code !== -32008) return reject(new Error("Pi did not require a fresh handshake"));
+          return initialize();
         }
         if (response.id !== replies.length + 1) return;
         if (response.id === 1 && !response.result) return reject(new Error("Pi did not initialize the test client"));
@@ -505,7 +508,7 @@ test(
             subscribe,
             openChat,
           ],
-          chat,
+          { turnChannel: chat, reconnectFirst: true },
         );
         assert(events.some((action) => action.type === "chat/delta"));
         assert(events.some((action) => action.type === "chat/toolCallComplete"));

@@ -65,16 +65,35 @@ test("the native Chat picker uses its selected host when no folder is sent; expl
   assert.deepEqual(resumed.received.at(-1).params.workingDirectories, [cwd]);
 });
 
-test("non-picker clients cannot omit the project directory", async (t) => {
+test("a reconnect before initialize prompts VS Code to send a fresh handshake", async (t) => {
   const root = await project(t);
-  const client = connection(projectGuard(root, true, () => true));
-  initialize(client, "unknown-client");
-  client.request("createSession", {});
-  assert.match(client.sent.at(-1).error.message, /outside this host's project/);
-  assert.equal(client.received.length, 1);
+  const guard = projectGuard(root, true, () => true);
+  const editor = connection(guard);
+  editor.request("reconnect", { clientId: "client-1", lastSeenServerSeq: 0, subscriptions: ["ahp-root://"] });
+  assert.equal(editor.sent[0]?.error.code, -32008); // AHP NotFound triggers VS Code's initialize fallback.
+  assert.deepEqual(editor.received, []);
+
+  initialize(editor, "vscode-editor-window");
+  editor.request("createSession", {});
+  assert.deepEqual(editor.received.at(-1).params.workingDirectories, [pathToFileURL(root).href]);
 });
 
-test("Agents uses the selected host and verifies any explicit folder; reconnect must be recognized", async (t) => {
+test("non-picker clients can reconnect but still cannot omit the project directory", async (t) => {
+  const root = await project(t);
+  const guard = projectGuard(root, true, () => true);
+  initialize(connection(guard), "other-client");
+  const resumed = connection(guard);
+  resumed.request("reconnect", { clientId: "client-1" });
+  resumed.request("createSession", {});
+  assert.deepEqual(
+    resumed.received.map(({ method }) => method),
+    ["reconnect"],
+  );
+  assert.equal(resumed.sent.length, 1);
+  assert.match(resumed.sent[0].error.message, /outside this host's project/);
+});
+
+test("Agents uses the selected host and verifies any explicit folder", async (t) => {
   const root = await project(t);
   const dir = path.join(root, "actual project");
   const alias = path.join(root, "alias");
@@ -98,10 +117,6 @@ test("Agents uses the selected host and verifies any explicit folder; reconnect 
     result: { protocolVersion: "1.1.0", defaultDirectory: cwd, _meta: { existing: true } },
   });
   assert.deepEqual(agents.sent.at(-1).result._meta, { existing: true, [PROJECT_HOST_ROUTING]: true });
-  const other = connection(guard);
-  other.request("reconnect", { clientId: "unrecognized" });
-  other.request("createSession", {});
-  assert(other.sent.at(-1).error);
   const reconnect = connection(guard);
   reconnect.request("reconnect", { clientId: "client-1" });
   reconnect.request("createSession", { workingDirectories: [cwd] });

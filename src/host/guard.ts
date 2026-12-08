@@ -1,7 +1,7 @@
 import { realpathSync, statSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { PROJECT_HOST_ROUTING } from "#/ahp/protocol";
+import { AHP_NOT_FOUND, PROJECT_HOST_ROUTING } from "#/ahp/protocol";
 import { isRecord, pathKey } from "#/common";
 
 const ROUTING_ERROR = "That folder is outside this host's project. Choose the Pi host for that folder.";
@@ -31,8 +31,8 @@ const REMOTE_URI = /^vscode-remote:\/\/([^/?#]*)(\/[^?#]*)?$/i;
 const ATTACHED_MESSAGE_ACTIONS = new Set(["chat/turnStarted", "chat/pendingMessageSet"]);
 
 /**
- * A registered host can receive the window's `vscode-remote:` URIs as-is.
- * this host's remotealone.
+ * A registered host can receive the window's `vscode-remote:` URIs as-is. Translate only URIs from
+ * this host's remote authority.
  */
 function toHostFileUri(uri: unknown, authority: string) {
   const match = typeof uri === "string" ? REMOTE_URI.exec(uri) : null;
@@ -66,7 +66,7 @@ export function projectGuard(cwd: string, remote: boolean, hasLease: () => boole
   const key = pathKey(root);
   const identity = statSync(root);
   const canonical = pathToFileURL(root).href;
-  const clients = new Map<string, Client>();
+  const clients = new Map<string, Client | undefined>();
 
   function sameRoot(path: unknown, exact = false) {
     if (typeof path !== "string" || !isAbsolute(path) || (exact && pathKey(path) !== key)) return false;
@@ -100,9 +100,9 @@ export function projectGuard(cwd: string, remote: boolean, hasLease: () => boole
     // The same root can arrive as a file URI or as an explicit remote folder from VS Code.
     const matchesSessionRoot = (uri: unknown) =>
       matchesUri(remote && client && authority ? toHostFileUri(uri, authority) : uri);
-    const refuse = (request: Record<string, unknown>, note = ROUTING_ERROR) => {
+    const refuse = (request: Record<string, unknown>, note = ROUTING_ERROR, code = -32602) => {
       if (Object.hasOwn(request, "id"))
-        transport.send({ jsonrpc: "2.0", id: request.id, error: { code: -32602, message: note } });
+        transport.send({ jsonrpc: "2.0", id: request.id, error: { code, message: note } });
       else transport.close();
     };
     return {
@@ -131,19 +131,27 @@ export function projectGuard(cwd: string, remote: boolean, hasLease: () => boole
             return refuse(message, "This Pi host is no longer running for that folder. Try Pi: Restart Host.");
           const params = isRecord(message.params) ? message.params : {};
           const method = message.method;
+          const clientId = typeof params.clientId === "string" ? params.clientId : undefined;
           if (method === "initialize") {
             const name = isRecord(params.clientInfo) ? params.clientInfo.name : undefined;
             client = name === EDITOR_CLIENT || name === AGENTS_CLIENT ? name : undefined;
-            if (client && typeof params.clientId === "string") {
-              clients.set(params.clientId, client);
+            if (clientId) {
+              clients.set(clientId, client);
               if (clients.size > 1024) {
                 const first = clients.keys().next().value;
                 if (first !== undefined) clients.delete(first);
               }
             }
           } else if (method === "reconnect") {
-            // Stable reconnects without clientInfo. Unknown identities fail closed.
-            client = typeof params.clientId === "string" ? clients.get(params.clientId) : undefined;
+            client = clientId ? clients.get(clientId) : undefined;
+            // VS Code can reconnect before it ever sent initialize. Unlike pi-ahp's default snapshot
+            // recovery, NotFound makes it send initialize with clientInfo on this same connection.
+            if (clientId && !clients.has(clientId))
+              return refuse(
+                message,
+                "Pi doesn't recognize this connection. Send initialize to reconnect.",
+                AHP_NOT_FOUND,
+              );
           }
           if (method === "createSession") {
             const roots = params.workingDirectories;
