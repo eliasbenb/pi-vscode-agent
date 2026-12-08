@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.2.0](https://github.com/eliasbenb/pi-vscode-agent/compare/v0.1.1...v0.2.0) (2026-12-08)
+
+
+### Features
+
+* **profile:** offer a restart when the Pi profile changes ([8ee04b2](https://github.com/eliasbenb/pi-vscode-agent/commit/8ee04b2d053e8ee94ad8683c7bfdc5f564fec35d))
+
+
+### Bug Fixes
+
+* **attachments:** translate vscode-remote URIs for Pi ([3bcb04d](https://github.com/eliasbenb/pi-vscode-agent/commit/3bcb04d2f4efb1fca99123df6478a4db6e55bdff))
+* **lifecycle:** pause lease checks after the machine suspends ([ad42d1e](https://github.com/eliasbenb/pi-vscode-agent/commit/ad42d1e6fd193407fc92eb83b37bb0e661ca3568))
+* **lifecycle:** tolerate transient health check failures ([7e87176](https://github.com/eliasbenb/pi-vscode-agent/commit/7e8717697f905c5700a03cdbdcad7596e4c08a7b))
+* **lifecycle:** verify the PID file's process before trusting it ([9273916](https://github.com/eliasbenb/pi-vscode-agent/commit/92739165dca165191c867676b46b3524a68b8442))
+
 ## [0.1.1](https://github.com/eliasbenb/pi-vscode-agent/compare/v0.1.0...v0.1.1) (2026-12-04)
 
 
