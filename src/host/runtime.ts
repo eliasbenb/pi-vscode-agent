@@ -168,6 +168,16 @@ export class Runtime {
   installed() {
     return hasRuntime(this.directory);
   }
+  /** Versions and paths read from the installed packages, not the pinned constants. */
+  async installedPackages() {
+    const [ahp, pi] = await Promise.all([
+      versionAt(this.directory, AHP_PACKAGE),
+      versionAt(this.directory, PI_PACKAGE),
+    ]);
+    const show = (name: string, version: unknown) =>
+      `${name} ${typeof version === "string" ? version : "not installed"} (${join(this.directory, "node_modules", name)})`;
+    return [show(AHP_PACKAGE, ahp), show(PI_PACKAGE, pi)];
+  }
 
   async loginProviders(node: string, agentDirectory: string, signal: AbortSignal): Promise<LoginProvider[]> {
     const { stdout } = await runNode(node, ["--input-type=module", "--eval", LIST_LOGIN_PROVIDERS], {

@@ -738,7 +738,8 @@ class PiExtension {
     this.output.appendLine(
       [
         `Environment: VS Code ${vscode.version}, ${this.environmentLabel}, trusted: ${vscode.workspace.isTrusted}.`,
-        `Managed runtime: ${(await this.runtime.installed()) ? RUNTIME_LABEL : "not installed"}. Storage: ${this.runtime.storage}`,
+        `Managed runtime: ${(await this.runtime.installed()) ? RUNTIME_LABEL : "not installed or doesn't match"}. Storage: ${this.runtime.storage}`,
+        ...(await this.runtime.installedPackages()).map((line) => `Installed: ${line}`),
         `Pi profile: ${agentDirectory() ?? `managed (${this.runtime.managedProfile}; sign-ins in VS Code's secret storage)`}`,
         current
           ? `Project: ${current.folder.uri.fsPath}\nChat history: ${current.project.history}\nListener: ${LOOPBACK}:${current.host.port}. Chat host: ${current.registration.name} at ${current.registration.address} (${current.endpoint.method}).`
