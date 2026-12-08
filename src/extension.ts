@@ -106,9 +106,17 @@ class PiExtension {
     if (connection) {
       const models = connection.host.health.modelCount;
       status.text = models ? "$(pi-logo)" : "$(pi-logo) $(warning)";
+      const details = [
+        `Project: ${connection.project.cwd}`,
+        `Models: ${models}`,
+        `Profile: ${connection.profile ?? "managed by the extension"}`,
+        `Environment: ${this.environmentLabel}`,
+        `Runtime: ${RUNTIME_LABEL}`,
+      ].join("\n");
       status.tooltip = models
-        ? `Pi is running for ${connection.project.cwd} with ${models} model${models === 1 ? "" : "s"}. Click for Pi commands.`
-        : "Pi has no models. Click to sign in.";
+        ? `Pi is running. Click for Pi commands.\n\n${details}`
+        : `Pi has no models. Click to sign in.\n\n${details}`;
+      if (!models) status.backgroundColor = new vscode.ThemeColor("statusBarItem.warningBackground");
       status.command = models
         ? { title: "Pi commands", command: "workbench.action.quickOpen", arguments: [">Pi: "] }
         : commandId("signIn");
