@@ -41,6 +41,8 @@ interface Connection {
   registration: Host;
 }
 
+/** How many log lines the diagnostics report keeps. */
+const RECENT_LINES = 200;
 /** Connection tokens and secrets are 43 base64url characters; keep them out of the log. */
 const redact = (text: string) => text.replace(/[A-Za-z0-9_-]{43}/g, "<redacted>");
 
@@ -56,6 +58,7 @@ function agentDirectory() {
 class PiExtension {
   private readonly runtime: Runtime;
   private readonly output = vscode.window.createOutputChannel("Pi");
+  private readonly recent: string[] = [];
   private readonly status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100);
   private readonly contexts = new Map<string, boolean>();
   private readonly profileFiles = new Set<string>();
@@ -230,13 +233,20 @@ class PiExtension {
     this.commandNotice(vscode.window.showInformationMessage, `${message} Run Pi: Restart Host to apply it.`);
   }
 
+  /** Writes to the Pi output channel and keeps recent lines for the diagnostics report. */
+  private log(line: string) {
+    this.output.appendLine(line);
+    this.recent.push(`${new Date().toISOString()} ${line}`);
+    if (this.recent.length > RECENT_LINES) this.recent.splice(0, this.recent.length - RECENT_LINES);
+  }
+
   private report(error: unknown) {
     if (this.lifetime.signal.aborted) return;
     const message =
       error instanceof PiError ? error.message : "Something went wrong. Run Pi: Show Diagnostics for details.";
-    this.output.appendLine(`Error: ${message}`);
+    this.log(`Error: ${message}`);
     if (!(error instanceof PiError))
-      this.output.appendLine(redact(error instanceof Error ? (error.stack ?? error.message) : String(error)));
+      this.log(redact(error instanceof Error ? (error.stack ?? error.message) : String(error)));
     this.commandNotice(vscode.window.showErrorMessage, `Pi: ${message}`, ["showDiagnostics"]);
   }
 
@@ -424,7 +434,7 @@ class PiExtension {
       this.connecting = false;
       this.render();
       monitor = this.watchConnection(ready, checkWorkspace);
-      this.output.appendLine(
+      this.log(
         `Pi ${host.reused ? "reused" : "started"} in ${this.environmentLabel}: ${project.cwd}\nListener: ${LOOPBACK}:${host.port}; editor: ${endpoint.address} (${endpoint.method}); ${host.health.modelCount} model(s).`,
       );
       if (host.reused && mode === "restart")
@@ -816,24 +826,46 @@ class PiExtension {
   }
 
   private async diagnostics() {
-    const current = this.connection;
-    this.output.appendLine(
-      [
-        `Environment: VS Code ${vscode.version}, ${this.environmentLabel}, trusted: ${vscode.workspace.isTrusted}.`,
-        `Managed runtime: ${(await this.runtime.installed()) ? RUNTIME_LABEL : "not installed or doesn't match"}. Storage: ${this.runtime.storage}`,
-        ...(await this.runtime.installedPackages()).map((line) => `Installed: ${line}`),
-        `Pi profile: ${agentDirectory() ?? `managed (${this.runtime.managedProfile}; sign-ins in VS Code's secret storage)`}`,
-        current
-          ? `Project: ${current.folder.uri.fsPath}\nChat history: ${current.project.history}\nListener: ${LOOPBACK}:${current.host.port}. Chat host: ${current.registration.name} at ${current.registration.address} (${current.endpoint.method}).`
-          : "Pi isn't running in this window.",
-        this.saved.agentsAddress
-          ? `Last address copied for Agents: ${this.saved.agentsAddress}. Verify the entry in the Agents window.`
-          : "To use this host in Agents, run Pi: Set Up Agents Window.",
-        `Setup guide: ${GUIDE}`,
-        "The agent picker selects the host's project when no folder is sent. The host rejects a conflicting folder. Pi checks the workspace listener, not the forwarded port.",
-      ].join("\n"),
-    );
+    const report = await this.buildReport();
+    this.log(report.summary);
     this.output.show(true);
+    const copy = "Copy Report for Bug Report";
+    const choice = await vscode.window.showInformationMessage(
+      "Pi's diagnostics are in the Pi output. Tokens are left out of the copied report.",
+      copy,
+    );
+    if (choice === copy) {
+      await vscode.env.clipboard.writeText(report.full);
+      void vscode.window.showInformationMessage("Copied. Paste it into your bug report.");
+    }
+  }
+
+  /** What's needed to understand a failure, with connection tokens removed so it's safe to paste. */
+  private async buildReport() {
+    const current = this.connection;
+    const summary = [
+      `Environment: VS Code ${vscode.version}, ${this.environmentLabel}, trusted: ${vscode.workspace.isTrusted}.`,
+      `Managed runtime: ${(await this.runtime.installed()) ? RUNTIME_LABEL : "not installed or doesn't match"}. Storage: ${this.runtime.storage}`,
+      ...(await this.runtime.installedPackages()).map((line) => `Installed: ${line}`),
+      `Pi profile: ${agentDirectory() ?? `managed (${this.runtime.managedProfile}; sign-ins in VS Code's secret storage)`}`,
+      current
+        ? `Project: ${current.folder.uri.fsPath}\nChat history: ${current.project.history}\nListener: ${LOOPBACK}:${current.host.port}. Chat host: ${current.registration.name} at ${current.registration.address} (${current.endpoint.method}).`
+        : "Pi isn't running in this window.",
+      this.saved.agentsAddress
+        ? `Last address copied for Agents: ${this.saved.agentsAddress}. Verify the entry in the Agents window.`
+        : "To use this host in Agents, run Pi: Set Up Agents Window.",
+      `Setup guide: ${GUIDE}`,
+      "The agent picker selects the host's project when no folder is sent. The host rejects a conflicting folder. Pi checks the workspace listener, not the forwarded port.",
+    ].join("\n");
+    const state = [
+      `Extension: ${this.context.extension?.packageJSON?.version ?? "unknown"}`,
+      `Auto start: ${autoStart()}; connected: ${Boolean(current)}; connecting: ${this.connecting}; saved active: ${Boolean(this.saved.active)}`,
+      `Remote: ${vscode.env.remoteName ?? "none"}`,
+    ].join("\n");
+    const tokens = [current?.registration.connectionToken, current?.host.token].filter((t): t is string => !!t);
+    const strip = (text: string) => redact(tokens.reduce((out, token) => out.split(token).join("<redacted>"), text));
+    const full = strip(`# Pi diagnostics\n\n${state}\n\n${summary}\n\n## Recent log\n\n${this.recent.join("\n")}\n`);
+    return { summary, full };
   }
 
   private async disconnectWorkspace() {
@@ -866,7 +898,7 @@ class PiExtension {
         await this.runtime.uninstall();
       });
     }
-    this.output.appendLine("Pi disconnected in this window.");
+    this.log("Pi disconnected in this window.");
   }
 
   async deactivate() {
