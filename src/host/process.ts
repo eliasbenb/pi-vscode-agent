@@ -50,8 +50,7 @@ export async function startHost({
   remote,
   authority,
 }: LaunchOptions) {
-  if (!validToken(token))
-    throw new PiError("Pi's token is invalid. Remove Pi from this workspace and set it up again.");
+  if (!validToken(token)) throw new PiError("Pi's token is invalid. Run Pi: Disconnect, then Pi: Set Up Chat.");
   if (port !== 0 && !validPort(port)) throw new PiError("Choose a port from 1 to 65535.");
   signal.throwIfAborted();
   const directory = await realpath(cwd).catch(() => {
@@ -192,10 +191,8 @@ async function waitForListener(
       cancelled.promise,
       exit.then(() => {
         if (collision)
-          throw new PortInUse(`Pi port ${port} is already in use. Choose another port and update any forwarding.`);
-        throw new PiError(
-          "Pi stopped before it could connect. Check the project folder or run Pi: Update Runtime to reinstall it.",
-        );
+          throw new PortInUse(`Pi port ${port} is already in use. Run Pi: Configure Ports to choose another.`);
+        throw new PiError("Pi stopped before it could connect. Check the project folder or run Pi: Reinstall Runtime.");
       }),
     ]);
   } finally {

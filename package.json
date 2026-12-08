@@ -41,72 +41,119 @@
     "configurationDefaults": {
       "remote.portsAttributes": {
         "[\\\\/]eliasbenb\\.pi-vscode-agent[\\\\/]runtime-[^\\\\/]+[\\\\/]node_modules[\\\\/]pi-ahp[\\\\/]dist[\\\\/]bin[\\\\/]cli\\.js(?:[\"\\s]|$)": {
-          "label": "Pi VS Code Agent (AHP)"
+          "label": "Pi"
         }
       }
     },
     "configuration": {
-      "title": "Pi VS Code Agent",
+      "title": "Pi",
       "properties": {
-        "piAgent.agentDirectory": {
+        "piAgent.profileDirectory": {
           "type": "string",
           "default": "",
           "scope": "machine",
           "ignoreSync": true,
-          "description": "Absolute path to a Pi profile on the machine running Pi (local, WSL, container, or SSH). Leave blank to use the extension's managed profile, which shares one sign-in, settings, and model list across every host. Run Pi: Restart Host after changing this."
+          "markdownDescription": "Absolute path to a Pi profile on the machine running Pi (local, WSL, Dev Container, or SSH). Pi then uses that profile's sign-ins, settings, extensions, and skills.\n\nLeave blank to use the managed profile, which shares one sign-in, settings, and model list across every host. Run [Pi: Restart Host](command:piAgent.restartHost) after changing this."
         }
       }
     },
     "commands": [
       {
-        "command": "piAgent.setup",
-        "title": "Pi: Set up Pi"
+        "command": "piAgent.setUp",
+        "title": "Set Up Chat",
+        "category": "Pi"
       },
       {
-        "command": "piAgent.agentsWindow",
-        "title": "Pi: Set up Agents Window"
+        "command": "piAgent.setUpAgents",
+        "title": "Set Up Agents Window",
+        "category": "Pi"
       },
       {
-        "command": "piAgent.login",
-        "title": "Pi: Sign in to Pi"
+        "command": "piAgent.signIn",
+        "title": "Sign In",
+        "category": "Pi"
       },
       {
         "command": "piAgent.signOut",
-        "title": "Pi: Sign Out of a Provider"
+        "title": "Sign Out",
+        "category": "Pi"
       },
       {
-        "command": "piAgent.openProfile",
-        "title": "Pi: Open Profile Settings"
+        "command": "piAgent.editProfile",
+        "title": "Edit Profile",
+        "category": "Pi"
       },
       {
         "command": "piAgent.restartHost",
-        "title": "Pi: Restart Host"
+        "title": "Restart Host",
+        "category": "Pi"
       },
       {
-        "command": "piAgent.update",
-        "title": "Pi: Update Runtime"
+        "command": "piAgent.reinstallRuntime",
+        "title": "Reinstall Runtime",
+        "category": "Pi"
       },
       {
-        "command": "piAgent.listenerPort",
-        "title": "Pi: Change Listener Port"
-      },
-      {
-        "command": "piAgent.forwarding",
-        "title": "Pi: Configure Port Forwarding"
-      },
-      {
-        "command": "piAgent.diagnostics",
-        "title": "Pi: Show Diagnostics"
+        "command": "piAgent.configurePorts",
+        "title": "Configure Ports",
+        "category": "Pi"
       },
       {
         "command": "piAgent.deleteSession",
-        "title": "Pi: Delete a Pi Session"
+        "title": "Delete Session",
+        "category": "Pi"
       },
       {
-        "command": "piAgent.remove",
-        "title": "Pi: Remove Pi from this Workspace"
+        "command": "piAgent.showDiagnostics",
+        "title": "Show Diagnostics",
+        "category": "Pi"
+      },
+      {
+        "command": "piAgent.disconnect",
+        "title": "Disconnect",
+        "category": "Pi"
       }
-    ]
+    ],
+    "menus": {
+      "commandPalette": [
+        {
+          "command": "piAgent.setUp",
+          "when": "workspaceFolderCount > 0"
+        },
+        {
+          "command": "piAgent.setUpAgents",
+          "when": "workspaceFolderCount > 0"
+        },
+        {
+          "command": "piAgent.signIn",
+          "when": "workspaceFolderCount > 0"
+        },
+        {
+          "command": "piAgent.restartHost",
+          "when": "workspaceFolderCount > 0"
+        },
+        {
+          "command": "piAgent.reinstallRuntime",
+          "when": "workspaceFolderCount > 0"
+        },
+        {
+          "command": "piAgent.configurePorts",
+          "when": "workspaceFolderCount > 0"
+        },
+        {
+          "command": "piAgent.signOut",
+          "when": "!config.piAgent.profileDirectory"
+        },
+        {
+          "command": "piAgent.deleteSession",
+          "when": "piAgent.connected"
+        },
+        {
+          "command": "piAgent.disconnect",
+          "when": "piAgent.enabled"
+        }
+      ]
+    }
   },
   "activationEvents": [
     "onStartupFinished"

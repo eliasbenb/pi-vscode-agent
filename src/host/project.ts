@@ -149,7 +149,7 @@ export class Project {
     if (!options.profile && !credentials) throw new Error("A managed profile needs a credential source");
     const lease = await this.runtime.withInstallation(options.signal, (guard) =>
       withLock(this.directory, guard, async (signal) => {
-        if (!(await this.runtime.installed())) throw new PiError("The runtime was removed. Run Pi: Set up Pi.");
+        if (!(await this.runtime.installed())) throw new PiError("The runtime was removed. Run Pi: Set Up Chat.");
         const identityPath = join(this.directory, "connection.json");
         const stored = await json(identityPath);
         const token =
@@ -165,7 +165,7 @@ export class Project {
             existing.remote !== options.remote ||
             (options.port !== undefined && options.port !== existing.port)
           )
-            throw new PiError("Another window is running Pi with different settings. Close or disconnect it first.");
+            throw new PiError("Another window is running Pi with different settings. Run Pi: Disconnect there first.");
           const port = existing.port;
           const health = await probe(port, token, signal);
           if (fileUriKey(health.defaultDirectory) !== pathKey(this.cwd))

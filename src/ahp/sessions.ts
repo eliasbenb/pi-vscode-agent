@@ -15,7 +15,7 @@ export async function listPiSessionPage(listener: ProjectListener, cursor?: stri
     params: { channel: ROOT_CHANNEL, limit: 50, cursor },
   });
   if (!isRecord(result) || !Array.isArray(result.items))
-    throw new PiError("Pi returned an invalid session list. Restart Pi and try again.");
+    throw new PiError("Pi returned an invalid session list. Run Pi: Restart Host and try again.");
   const cwd = fileUriKey(listener.directory);
   const items: SavedPiSession[] = [];
   for (const entry of result.items as unknown[]) {

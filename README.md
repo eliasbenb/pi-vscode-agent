@@ -27,7 +27,7 @@ This extension integrates Pi with VS Code's native Chat functionality. VS Code s
 | Thinking levels                     |   ✅    |                                                                                                                                                                     |
 | Provider authentication             |   ✅    | Sign in once in VS Code; every host uses it.                                                                                                                        |
 | Conversation history                |   ✅    | Kept per VS Code workspace. Chats from the Pi CLI aren't listed.                                                                                                    |
-| Session deletion                    |   🟡    | Use `Pi: Delete a Pi Session`. Native Chat deletion is disabled due to potential session loss.                                                                      |
+| Session deletion                    |   🟡    | Use `Pi: Delete Session`. Native Chat deletion is disabled due to potential session loss.                                                                           |
 | Checkpoint restore                  |   🟡    | Rewinds the conversation but not file edits.                                                                                                                        |
 | Context usage                       |   ✅    |                                                                                                                                                                     |
 | Automatic compaction                |   ✅    |                                                                                                                                                                     |
@@ -63,25 +63,45 @@ _✅ means the feature is supported natively through direct integration with VS 
 
 ### Set up Chat
 
-1. Open the project and run **Pi: Set up Pi** from the Command Palette.
+1. Open the project and run **Pi: Set Up Chat** from the Command Palette.
 2. Approve the managed runtime install and allow Pi to register the host in User Settings.
 3. In the Chat Sessions page, select **Pi [folder-name]** in the agent picker. The host you select determines the project, not the active editor or window.
-4. Select a model (requires [Pi setup](#setup-pi)) and start chatting.
+4. Select a model (requires [Pi setup](#set-up-pi)) and start chatting.
 
-### Setup Pi
+### Set up Pi
 
 By default, the extension manages Pi's profile for you, so you sign in once and every host uses it.
 
-- **Sign in:** Run **Pi: Sign in to Pi** and choose a provider, or choose **Open Pi and run /login myself**. When you exit Pi, the extension saves the sign-in in VS Code's secret storage on your computer. Pi on each host asks VS Code for it and never writes it to disk there. **Pi: Sign Out of a Provider** removes one.
-- **Settings and models:** Run **Pi: Open Profile Settings** to edit the managed `settings.json` or `models.json`. They're stored with your VS Code user data on your computer and copied to each host when Pi starts. Changes Pi makes to them on a host don't carry over.
+- **Sign in:** Run **Pi: Sign In** and choose a provider, or choose **Open Pi and run /login myself**. When you exit Pi, the extension saves the sign-in in VS Code's secret storage on your computer. Pi on each host asks VS Code for it and never writes it to disk there. **Pi: Sign Out** removes one.
+- **Settings and models:** Run **Pi: Edit Profile** to edit the managed `settings.json` or `models.json`. They're stored with your VS Code user data on your computer and copied to each host when Pi starts. Changes Pi makes to them on a host don't carry over.
 - **Use environment variables:** Set the provider's variables in the environment VS Code uses to launch Pi.
-- **Use your own Pi profile instead:** Set `piAgent.agentDirectory` to the absolute path of a Pi profile on the machine running Pi. Pi then uses that profile's credentials, settings, extensions, and skills, as it does in a terminal, and the managed profile is ignored.
+- **Use your own Pi profile instead:** Set `piAgent.profileDirectory` to the absolute path of a Pi profile on the machine running Pi. Pi then uses that profile's credentials, settings, extensions, and skills, as it does in a terminal, and the managed profile is ignored.
 
 ### Set up Agents (optional)
 
-1. In the project window, run **Pi: Set up Agents Window** and choose **Copy URL and Open Agents**.
+1. In the project window, run **Pi: Set Up Agents Window** and choose **Copy URL and Open Agents**.
 2. In the Agents window, run **Agents: Add Remote Agent Host…**, paste the URL, and use the name shown by Pi. If Agents asks for a folder, pick the project folder on that host.
 3. Keep at least one window for the project open. Agents and Chat use the same Pi host. If the address or token changes, remove the old entry in Agents and repeat setup. Agents entries are added manually and Pi does not edit them.
+
+### Commands and settings
+
+The status bar shows whether Pi is running in the window; click it for the next step or the list of Pi commands.
+
+| Command                      | Use it to                                                              |
+| ---------------------------- | ---------------------------------------------------------------------- |
+| **Pi: Set Up Chat**          | Install Pi and add this workspace's host to the Chat agent picker.     |
+| **Pi: Set Up Agents Window** | Copy the URL that adds this host to the Agents window.                 |
+| **Pi: Sign In**              | Sign in to a model provider.                                           |
+| **Pi: Sign Out**             | Sign out of a provider in the managed profile.                         |
+| **Pi: Edit Profile**         | Edit Pi's `settings.json` or `models.json`, or switch profiles.        |
+| **Pi: Restart Host**         | Apply sign-ins, profile changes, and new models.                       |
+| **Pi: Reinstall Runtime**    | Reinstall Pi's pinned runtime in this environment.                     |
+| **Pi: Configure Ports**      | Fix the listener port, or forward the port yourself on a remote.       |
+| **Pi: Delete Session**       | Delete a chat from this workspace.                                     |
+| **Pi: Show Diagnostics**     | Show what Pi is running, where, and the last error details.            |
+| **Pi: Disconnect**           | Stop using Pi in this workspace, and optionally uninstall the runtime. |
+
+`piAgent.profileDirectory` is the only setting. Leave it blank for the managed profile, or set it to a Pi profile on the machine running Pi.
 
 ## Build locally
 

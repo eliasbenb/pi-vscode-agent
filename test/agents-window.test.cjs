@@ -38,5 +38,5 @@ test("the standard extension stays a workspace extension with no proposed API", 
   assert.equal(manifest.capabilities.agentsWindow.supported, false); // Agents connects natively rather than activating the extension.
   assert.equal(manifest.enabledApiProposals, undefined);
   assert.notEqual(HOSTS_KEY, AGENTS_HOSTS_KEY);
-  assert(manifest.contributes.commands.some(({ command }) => command === "piAgent.agentsWindow"));
+  assert(manifest.contributes.commands.some(({ command }) => command === "piAgent.setUpAgents"));
 });

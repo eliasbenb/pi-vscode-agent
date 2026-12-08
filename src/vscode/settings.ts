@@ -36,7 +36,7 @@ function array(text: string, key: string): unknown[] {
   const tree = parseTree(text, errors, { allowTrailingComma: true });
   const matching = tree?.children?.filter((property) => property.children?.[0]?.value === key) ?? [];
   if (errors.length || tree?.type !== "object" || matching.length > 1)
-    throw new PiError("Fix the JSON in User Settings, then run Pi setup again.");
+    throw new PiError("Fix the JSON in User Settings, then run Pi: Set Up Chat again.");
   const node = matching[0]?.children?.[1];
   const value: unknown = node ? getNodeValue(node) : [];
   if (!Array.isArray(value)) throw new PiError(`${key} must be an array in User Settings.`);
@@ -128,7 +128,7 @@ export class DesktopSettings {
       const user = vscode.Uri.parse(saved.user);
       if (isDesktopSettings(app) && isDesktopSettings(user)) return new DesktopSettings(app, user);
     }
-    if (!interactive) throw new PiError("Run Pi: Set up Pi again for this VS Code profile.");
+    if (!interactive) throw new PiError("Run Pi: Set Up Chat again for this VS Code profile.");
     const app = await settingsUri("workbench.action.openApplicationSettingsJson");
     const user = await settingsUri("workbench.action.openSettingsJson");
     await state.update(FILES, { app: app.toString(), user: user.toString() });
@@ -261,7 +261,7 @@ export class DesktopSettings {
     const list = array(await read(this.user), HOSTS_KEY);
     const matches = list.filter((entry) => snapshot(entry) === snapshot(host));
     if (matches.length !== 1)
-      throw new PiError("Pi's Chat entry changed or was copied. Check User Settings before restarting Pi.");
+      throw new PiError("Pi's Chat entry changed or was copied. Check User Settings, then run Pi: Restart Host.");
     await this.waitForHostList(list);
   }
 

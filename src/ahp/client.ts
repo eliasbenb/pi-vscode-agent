@@ -67,7 +67,7 @@ async function exchange(
   const request = operation?.request;
   signal?.throwIfAborted();
   if (!validPort(port) || !validToken(token))
-    throw new PiError("Pi has an invalid listener port or connection token. Restart Pi to refresh the host.");
+    throw new PiError("Pi has an invalid listener port or connection token. Run Pi: Restart Host.");
   const endpoint = new URL(`ws://${LOOPBACK}:${port}`);
   endpoint.searchParams.set("tkn", token);
   const ws = new WebSocket(endpoint, { handshakeTimeout: 2500, maxPayload: 16 * 1024 * 1024 });
@@ -105,7 +105,7 @@ async function exchange(
         new PiError(
           response.statusCode === 401
             ? "Pi rejected the connection token. Try Pi: Restart Host."
-            : "Pi couldn't connect on that port. Check the listener port.",
+            : "Pi couldn't connect on that port. Run Pi: Configure Ports.",
         ),
       );
     });

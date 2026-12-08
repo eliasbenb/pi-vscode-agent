@@ -30,7 +30,7 @@ export async function setupAgentsWindow(
         ...(previous && previous !== registration.address
           ? [`Remove the old entry (${previous}) in Agents first.`]
           : []),
-        `In Agents, run Add Remote Agent Host…, paste the URL, and name it ${registration.name}. Keep this project window open.`,
+        `In Agents, run Agents: Add Remote Agent Host…, paste the URL, and name it ${registration.name}. Keep this project window open.`,
         "The URL contains a token. Paste it only in Agents, then clear your clipboard. VS Code saves the token in User Settings; Pi keeps the list out of Settings Sync.",
       ].join("\n\n"),
     },

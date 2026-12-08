@@ -7,7 +7,6 @@ import {
   resolveForwardedEndpoint,
 } from "#/connection/forwarding";
 
-export class ForwardingUnavailable extends PiError {}
 export type ForwardingPreference = "saved" | "automatic" | "manual";
 
 export function checkForwarding() {
@@ -79,9 +78,7 @@ export async function editorEndpoint(
   const endpoint = await forward(port, signal);
   if (endpoint) return endpoint;
   if (options.restore)
-    throw new ForwardingUnavailable(
-      `VS Code couldn't restore a private forward for port ${port}. Try Pi: Configure Port Forwarding.`,
-    );
+    throw new PiError(`VS Code couldn't restore a private forward for port ${port}. Run Pi: Configure Ports.`);
   const selected = await askForwardedPort(port, options.saved, signal);
   return selected ? directEndpoint(selected, "manual") : undefined;
 }

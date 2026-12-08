@@ -53,7 +53,7 @@ export function selectAgentDirectory(configured: string | undefined) {
   const directory = configured?.trim();
   if (!directory) return;
   if (!isAbsolute(directory))
-    throw new PiError("Use an absolute path for piAgent.agentDirectory, or clear it to use the managed profile.");
+    throw new PiError("Use an absolute path for piAgent.profileDirectory, or clear it to use the managed profile.");
   return directory;
 }
 

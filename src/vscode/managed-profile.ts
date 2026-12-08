@@ -29,7 +29,7 @@ function parseStored(text: string | undefined): Stored | undefined {
   const value: unknown = JSON.parse(text);
   if (isRecord(value) && typeof value.revision === "string" && isRecord(value.auth))
     return { revision: value.revision, auth: value.auth };
-  throw new PiError("Pi's saved credentials are unreadable. Sign in to Pi again.");
+  throw new PiError("Pi's saved credentials are unreadable. Run Pi: Sign In again.");
 }
 
 /**

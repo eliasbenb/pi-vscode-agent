@@ -9,7 +9,7 @@ const signal = () => new AbortController().signal;
 test("label managed host processes in Ports without claiming a fixed port", () => {
   const attributes = contributes.configurationDefaults["remote.portsAttributes"];
   const [pattern] = Object.keys(attributes);
-  assert.equal(attributes[pattern].label, "Pi VS Code Agent (AHP)");
+  assert.equal(attributes[pattern].label, "Pi");
   assert.equal(Object.keys(attributes).length, 1);
   const processMatcher = new RegExp(pattern);
   assert.equal(
