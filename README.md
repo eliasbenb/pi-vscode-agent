@@ -102,7 +102,10 @@ The status bar shows whether Pi is running in the window; click it for the next 
 | **Pi: Show Diagnostics**     | Show what Pi is running, where, and the last error details.            |
 | **Pi: Disconnect**           | Stop using Pi in this workspace, and optionally uninstall the runtime. |
 
-`piAgent.profileDirectory` is the only setting. Leave it blank for the managed profile, or set it to a Pi profile on the machine running Pi.
+Settings:
+
+- `piAgent.autoStart` (default on): start Pi when you open a workspace that already uses it. Turn it off to start Pi yourself from the status bar.
+- `piAgent.profileDirectory`: leave it blank for the managed profile, or set it to a Pi profile on the machine running Pi.
 
 ## Build locally
 

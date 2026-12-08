@@ -57,6 +57,11 @@
     "configuration": {
       "title": "Pi",
       "properties": {
+        "piAgent.autoStart": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Start Pi when you open a workspace that already uses it. Turn this off on slow or metered remotes, then start Pi from the status bar or [Pi: Restart Host](command:piAgent.restartHost) when you need it."
+        },
         "piAgent.profileDirectory": {
           "type": "string",
           "default": "",

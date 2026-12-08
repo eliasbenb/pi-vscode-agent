@@ -25,6 +25,7 @@ const GUIDE = "https://github.com/eliasbenb/pi-vscode-agent#get-started";
 const PREFERENCES = "pi.connection";
 const NO_PROMPT = "pi.noSetupPrompt";
 const PROFILE_SETTING = "piAgent.profileDirectory";
+const AUTO_START_SETTING = "piAgent.autoStart";
 const RUNTIME_LABEL = `pi-ahp ${AHP_VERSION} / Pi ${PI_VERSION}`;
 type ConnectMode = "setup" | "restore" | "restart" | "update";
 
@@ -42,6 +43,11 @@ interface Connection {
 
 /** Connection tokens and secrets are 43 base64url characters; keep them out of the log. */
 const redact = (text: string) => text.replace(/[A-Za-z0-9_-]{43}/g, "<redacted>");
+
+/** Whether Pi starts by itself when a workspace that used it opens. On unless turned off. */
+function autoStart() {
+  return vscode.workspace.getConfiguration().get<boolean>(AUTO_START_SETTING) !== false;
+}
 
 function agentDirectory() {
   return selectAgentDirectory(vscode.workspace.getConfiguration().get<string>(PROFILE_SETTING));
@@ -110,6 +116,10 @@ class PiExtension {
       status.text = "$(pi-logo) $(sync~spin)";
       status.tooltip = "Pi is starting.";
       status.command = commandId("showDiagnostics");
+    } else if (this.saved.active && !autoStart()) {
+      status.text = "$(pi-logo) $(debug-start)";
+      status.tooltip = `Pi doesn't start by itself because ${AUTO_START_SETTING} is off. Click to start it.`;
+      status.command = commandId("restartHost");
     } else if (this.saved.active) {
       status.text = "$(pi-logo) $(debug-disconnect)";
       status.tooltip = "Pi isn't running in this window. Click to restart the host.";
@@ -152,12 +162,14 @@ class PiExtension {
           }
         }
         if (current && event.affectsConfiguration(PROFILE_SETTING)) this.onProfileChange(current);
+        if (event.affectsConfiguration(AUTO_START_SETTING)) this.render();
       }),
     );
     this.render();
     if (!vscode.workspace.workspaceFolders?.length || !vscode.workspace.isTrusted) return;
-    if (this.saved.active) void this.enqueue(() => this.connect("restore"));
-    else {
+    if (this.saved.active) {
+      if (autoStart()) void this.enqueue(() => this.connect("restore"));
+    } else {
       // A profile that already consented can clean up entries from a crashed project
       // without starting Pi or asking an unrelated project to install it.
       void DesktopSettings.open(this.context.globalState, false)

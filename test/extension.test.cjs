@@ -622,6 +622,42 @@ test("Agents reuses the running host after a cancelled port change", async (t) =
     }
   });
 
+  await t.test("piAgent.autoStart off leaves Pi stopped until the person starts it", async () => {
+    await extension.deactivate();
+    stores.clear();
+    vscode.env.remoteName = undefined;
+    vscode.workspace.workspaceFolders = [fakeFolder];
+    context.storageUri = { scheme: "file", fsPath: path.join(storage, "workspaceStorage", "autostart") };
+    const prompt = t.mock.method(vscode.window, "showInformationMessage", async () => undefined);
+    try {
+      extension.activate(context);
+      await commands.get("piAgent.setUp")();
+      assert.equal(status.text, "$(pi-logo)");
+      await extension.deactivate();
+      assert.equal(stores.get("pi.connection").active, true);
+
+      const launches = launched.length;
+      settings.set("piAgent.autoStart", false);
+      extension.activate(context);
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.equal(launched.length, launches, "Pi didn't start by itself");
+      assert.equal(status.visible, true);
+      assert.equal(status.text, "$(pi-logo) $(debug-start)");
+      assert.equal(contexts.get("piAgent.connected"), false);
+      await extension.deactivate();
+
+      settings.delete("piAgent.autoStart");
+      extension.activate(context);
+      for (let wait = 0; wait < 100 && status.text !== "$(pi-logo)"; wait++)
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      assert(launched.length > launches, "Pi starts by itself by default");
+      await commands.get("piAgent.disconnect")();
+    } finally {
+      settings.delete("piAgent.autoStart");
+      prompt.mock.restore();
+    }
+  });
+
   await t.test("Configure Ports offers port forwarding only on a remote", async () => {
     const offered = [];
     const picker = t.mock.method(vscode.window, "showQuickPick", async (items, options) => {
