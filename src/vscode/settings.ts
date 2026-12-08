@@ -225,8 +225,9 @@ export class DesktopSettings {
         throw new PiError(
           "Chat host settings are shared across profiles. Use the default profile or stop sharing this setting.",
         );
-      const changes: JsonChange[] = plan.remove.reverse().map((index) => [[HOSTS_KEY, index], undefined]);
-      if (plan.append) changes.push([[HOSTS_KEY, -1], plan.append]);
+      // Append before removing: jsonc-parser mangles removing the last element and then appending.
+      const changes: JsonChange[] = plan.append ? [[[HOSTS_KEY, -1], plan.append]] : [];
+      for (const index of plan.remove.reverse()) changes.push([[HOSTS_KEY, index], undefined]);
       await writeArray(tx, this.user, before, HOSTS_KEY, plan.entries, changes);
     }
     for (const entry of records) {
