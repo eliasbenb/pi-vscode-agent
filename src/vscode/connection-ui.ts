@@ -63,8 +63,9 @@ export async function setupAgentsWindow(
   }
 }
 
-export async function confirmSessionDeletion(connection: ConnectionUI) {
-  const { listener, folder } = connection;
+/** Lists this workspace's saved sessions, a page at a time, until the person picks one or gives up. */
+async function pickSession(connection: ConnectionUI, title: string, empty: string) {
+  const { listener } = connection;
   const visited = new Set<string>();
   let cursor: string | undefined;
   do {
@@ -88,32 +89,37 @@ export async function confirmSessionDeletion(connection: ConnectionUI) {
     });
     if (cursor) choices.push({ label: "Show older sessions…" });
     if (!choices.length) {
-      void vscode.window.showInformationMessage("No more Pi sessions for this folder in this workspace.");
+      void vscode.window.showInformationMessage(empty);
       return;
     }
     await connection.assertCurrent();
-    const choice = await vscode.window.showQuickPick(choices, {
-      title: `Delete a Pi session from ${folder.name}`,
-      placeHolder: "Choose a session",
-    });
+    const choice = await vscode.window.showQuickPick(choices, { title, placeHolder: "Choose a session" });
     if (!choice) return;
-    const session = choice.session;
-    if (!session) continue;
-    const approved = await vscode.window.showWarningMessage(
-      `Delete Pi session "${session.title}"?`,
-      {
-        modal: true,
-        detail: `${folder.uri.fsPath}\n\nThis deletes the conversation and stops it if it's running. It won't undo file edits.`,
-      },
-      "Delete Session",
-    );
-    if (!approved) return;
-    await connection.assertCurrent();
-    await vscode.window.withProgress(
-      { location: vscode.ProgressLocation.Notification, title: "Deleting Pi session…" },
-      () => deletePiSession(listener, session),
-    );
-    void vscode.window.showInformationMessage("Pi session deleted.");
-    return;
+    if (choice.session) return choice.session;
   } while (cursor);
+}
+
+export async function confirmSessionDeletion(connection: ConnectionUI) {
+  const { listener, folder } = connection;
+  const session = await pickSession(
+    connection,
+    `Delete a Pi session from ${folder.name}`,
+    "No more Pi sessions for this folder in this workspace.",
+  );
+  if (!session) return;
+  const approved = await vscode.window.showWarningMessage(
+    `Delete Pi session "${session.title}"?`,
+    {
+      modal: true,
+      detail: `${folder.uri.fsPath}\n\nThis deletes the conversation and stops it if it's running. It won't undo file edits.`,
+    },
+    "Delete Session",
+  );
+  if (!approved) return;
+  await connection.assertCurrent();
+  await vscode.window.withProgress(
+    { location: vscode.ProgressLocation.Notification, title: "Deleting Pi session…" },
+    () => deletePiSession(listener, session),
+  );
+  void vscode.window.showInformationMessage("Pi session deleted.");
 }
