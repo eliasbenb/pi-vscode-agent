@@ -11,6 +11,7 @@ if (process.argv.some((arg) => arg.includes(token))) throw new Error("Token must
 if (port < 1 || port > 65535) throw new Error("The settings file must contain a valid port");
 const listenPort = Number(process.argv[process.argv.indexOf("--port") + 1]);
 writeFileSync(path.join(process.env.PI_AHP_DIR, "profile-path"), process.env.PI_CODING_AGENT_DIR ?? "");
+writeFileSync(path.join(process.env.PI_AHP_DIR, "history-path"), process.env.PI_VSCODE_HISTORY ?? "");
 const server = createServer((_req, res) => res.writeHead(426).end());
 const ws = new WebSocketServer({ noServer: true });
 const projectSession = "ahp-session:/project-session";

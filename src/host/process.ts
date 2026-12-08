@@ -13,6 +13,7 @@ export interface LaunchOptions {
   preload: string;
   cwd: string;
   stateDir: string;
+  history: string;
   agentDirectory?: string;
   port: number;
   token: string;
@@ -28,6 +29,7 @@ export async function startHost({
   preload,
   cwd,
   stateDir,
+  history,
   agentDirectory,
   port,
   token,
@@ -44,6 +46,7 @@ export async function startHost({
     throw new PiError("Pi's folder isn't available. Run Pi: Restart Host to pick another one.");
   });
   await mkdir(stateDir, { recursive: true, mode: 0o700 });
+  await mkdir(history, { recursive: true, mode: 0o700 });
   const path = join(stateDir, "settings.json");
   const savePort = async (port: number) => {
     const temp = `${path}.${randomUUID()}`;
@@ -66,6 +69,7 @@ export async function startHost({
       env: {
         ...runtimeEnv(node),
         PI_AHP_DIR: stateDir,
+        PI_VSCODE_HISTORY: history,
         PI_CODING_AGENT_DIR: agentDirectory ?? process.env.PI_CODING_AGENT_DIR,
         PI_VSCODE_LEASE: lease?.directory,
         PI_VSCODE_GENERATION: lease?.generation,

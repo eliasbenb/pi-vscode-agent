@@ -5,6 +5,7 @@ import { LOOPBACK, PiError, PortInUse } from "#/common";
 import { AGENTS_HOSTS_KEY } from "#/connection/agents-window";
 import { FORWARDING_SETTING, type EditorEndpoint } from "#/connection/forwarding";
 import { type Host } from "#/connection/registration";
+import { fingerprint } from "#/connection/registration-plan";
 import { FailureStreak } from "#/host/lease-policy";
 import { HostLifecycle } from "#/host/lifecycle";
 import { assertRuntimeIdle, Project, type HostLease } from "#/host/project";
@@ -57,6 +58,13 @@ class PiExtension {
   constructor(private readonly context: vscode.ExtensionContext) {
     this.runtime = new Runtime(context.globalStorageUri.fsPath);
     this.saved = readPreferences(context.workspaceState.get(PREFERENCES));
+  }
+
+  /** Each folder or `.code-workspace` window has its own storage, on the same machine as Pi. */
+  private openProject(folder: vscode.WorkspaceFolder) {
+    const storage = this.context.storageUri;
+    if (storage?.scheme !== "file") throw new PiError("Open a folder or workspace before setting up Pi.");
+    return Project.open(this.runtime, folder.uri.fsPath, storage.fsPath);
   }
 
   private get environmentLabel() {
@@ -228,8 +236,8 @@ class PiExtension {
     const signal = this.lifetime.signal;
     const folder = await selectFolder(this.saved.folder, mode !== "restore");
     if (!folder) return;
-    const project = await Project.open(this.runtime, folder.uri.fsPath);
-    if (mode === "restore" && this.saved.project && project.id !== this.saved.project)
+    const project = await this.openProject(folder);
+    if (mode === "restore" && this.saved.project && project.folderId !== this.saved.project)
       throw new PiError("This folder now points somewhere else. Run Pi: Set up Pi to choose it again.");
     const profile = agentDirectory();
     const remote = Boolean(vscode.env.remoteName);
@@ -320,7 +328,7 @@ class PiExtension {
         await this.save({
           active: true,
           folder: folder.uri.toString(),
-          project: project.id,
+          project: project.folderId,
           listenerPort: port,
           manualEditorPort: endpoint.method === "manual" ? endpoint.port : undefined,
           manualListenerPort: endpoint.method === "manual" ? host.port : undefined,
@@ -337,9 +345,12 @@ class PiExtension {
       );
       if (host.reused && mode === "restart")
         void vscode.window.showInformationMessage("Another window is using this host, so Pi left it running.");
-      if (this.saved.agentsAddress && this.saved.agentsAddress !== endpoint.address)
+      if (
+        this.saved.agentsAddress &&
+        (this.saved.agentsAddress !== endpoint.address || this.saved.agentsToken !== fingerprint(host.token))
+      )
         void vscode.window.showWarningMessage(
-          "Pi's address changed. Remove the old entry in Agents and run Pi: Set up Agents Window again.",
+          "Pi's address or token changed. Remove the old entry in Agents and run Pi: Set up Agents Window again.",
         );
       if (mode !== "restore" || host.health.modelCount === 0) this.showReady(ready);
     } finally {
@@ -479,8 +490,8 @@ class PiExtension {
     checkChat();
     if (!this.connection) await this.connect("setup");
     if (this.connection)
-      await setupAgentsWindow(this.connectionUI(), this.saved.agentsAddress, (address) =>
-        this.save({ agentsAddress: address }),
+      await setupAgentsWindow(this.connectionUI(), this.saved.agentsAddress, (address, token) =>
+        this.save({ agentsAddress: address, agentsToken: fingerprint(token) }),
       );
   }
 
@@ -556,7 +567,7 @@ class PiExtension {
         `Environment: VS Code ${vscode.version}, ${this.environmentLabel}, trusted: ${vscode.workspace.isTrusted}.`,
         `Managed runtime: ${(await this.runtime.installed()) ? RUNTIME_LABEL : "not installed"}. Storage: ${this.runtime.storage}`,
         current
-          ? `Project: ${current.folder.uri.fsPath}\nListener: ${LOOPBACK}:${current.host.port}. Chat host: ${current.registration.name} at ${current.registration.address} (${current.endpoint.method}).`
+          ? `Project: ${current.folder.uri.fsPath}\nChat history: ${current.project.history}\nListener: ${LOOPBACK}:${current.host.port}. Chat host: ${current.registration.name} at ${current.registration.address} (${current.endpoint.method}).`
           : "No active managed Chat registration.",
         this.saved.agentsAddress
           ? `Last address copied for Agents: ${this.saved.agentsAddress}. Verify the entry in the Agents window.`
@@ -585,8 +596,8 @@ class PiExtension {
     else {
       const folder = vscode.workspace.workspaceFolders?.find((item) => item.uri.toString() === this.saved.folder);
       if (folder && this.saved.project) {
-        const project = await Project.open(this.runtime, folder.uri.fsPath);
-        if (project.id === this.saved.project) await project.forget(this.lifetime.signal);
+        const project = await this.openProject(folder);
+        if (project.folderId === this.saved.project) await project.forget(this.lifetime.signal);
       }
       const settings = await DesktopSettings.open(this.context.globalState, false).catch(() => undefined);
       await settings?.remove();

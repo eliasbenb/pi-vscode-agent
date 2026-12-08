@@ -121,9 +121,11 @@ test("Agents reuses the running host after a cancelled port change", async (t) =
   });
   t.mock.method(ahp, "probe", async () => ({ defaultDirectory: uri.toString(), modelCount: 1 }));
   const directories = [];
+  const projects = [];
   const connect = t.mock.method(Project.prototype, "connect", async function ({ port = 31415 }) {
     launched.push(port);
     directories.push(this.cwd);
+    projects.push(this);
     return {
       port,
       token: "a".repeat(43),
@@ -165,6 +167,10 @@ test("Agents reuses the running host after a cancelled port change", async (t) =
   const context = {
     subscriptions: [],
     globalStorageUri: uri,
+    storageUri: {
+      scheme: "file",
+      fsPath: path.join(storage, "workspaceStorage", "folder", "eliasbenb.pi-vscode-agent"),
+    },
     asAbsolutePath: (filename) => path.resolve(filename),
     workspaceState: {
       get: (key) => stores.get(key),
@@ -437,5 +443,35 @@ test("Agents reuses the running host after a cancelled port change", async (t) =
       notifications.mock.restore();
       restart.mock.restore();
     }
+  });
+
+  await t.test("each workspace that selects the same folder gets its own host and history", async () => {
+    await extension.deactivate();
+    stores.clear();
+    vscode.env.remoteName = undefined;
+    vscode.workspace.workspaceFolders = [fakeFolder];
+    const previousErrors = errors.length;
+    const setup = async (workspace) => {
+      context.storageUri = workspace && { scheme: "file", fsPath: path.join(storage, "workspaceStorage", workspace) };
+      extension.activate(context);
+      await commands.get("piAgent.setup")();
+      await extension.deactivate();
+      return projects.at(-1);
+    };
+    const folder = await setup("folder");
+    const codeWorkspace = await setup("code-workspace");
+    const reopened = await setup("folder");
+    assert.deepEqual(errors.slice(previousErrors), []);
+    assert.equal(folder.cwd, codeWorkspace.cwd);
+    assert.notEqual(folder.id, codeWorkspace.id);
+    assert.notEqual(folder.history, codeWorkspace.history);
+    assert.equal(reopened.id, folder.id);
+    assert.equal(reopened.history, folder.history);
+    assert(folder.history.startsWith(path.join(storage, "workspaceStorage", "folder") + path.sep));
+
+    const launches = launched.length;
+    await setup(undefined);
+    assert.equal(launched.length, launches);
+    assert.match(errors.at(-1), /Open a folder or workspace/);
   });
 });

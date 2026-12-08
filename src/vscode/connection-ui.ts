@@ -19,7 +19,7 @@ interface ConnectionUI {
 export async function setupAgentsWindow(
   connection: ConnectionUI,
   previous: string | undefined,
-  saveAddress: (address: string) => Promise<void>,
+  saveAddress: (address: string, token: string) => Promise<void>,
 ) {
   const { registration, listener } = connection;
   const choice = await vscode.window.showInformationMessage(
@@ -41,7 +41,7 @@ export async function setupAgentsWindow(
   const url = agentsConnectionUrl(registration);
   await connection.settings.excludeFromSync(AGENTS_HOSTS_KEY, listener.signal);
   await probe(listener.port, listener.token, listener.signal);
-  await saveAddress(registration.address);
+  await saveAddress(registration.address, registration.connectionToken);
   await connection.assertCurrent();
   if (!(await connection.settings.isExcluded(AGENTS_HOSTS_KEY)))
     throw new PiError("The Agents host list's Settings Sync exclusion changed. No connection token was copied.");
@@ -88,7 +88,7 @@ export async function confirmSessionDeletion(connection: ConnectionUI) {
     });
     if (cursor) choices.push({ label: "Show older sessions…" });
     if (!choices.length) {
-      void vscode.window.showInformationMessage("No more Pi sessions for this folder.");
+      void vscode.window.showInformationMessage("No more Pi sessions for this folder in this workspace.");
       return;
     }
     await connection.assertCurrent();

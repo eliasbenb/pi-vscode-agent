@@ -1,6 +1,6 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { mkdir, readFile, readdir, realpath, rename, rm, stat, unlink, utimes, writeFile } from "node:fs/promises";
-import { basename, join } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { probe } from "#/ahp/client";
 import { fileUriKey, isRecord, pathKey, PiError, PortInUse, validPort, validToken } from "#/common";
@@ -97,19 +97,26 @@ interface Options {
   onFailure(error: PiError): void;
 }
 
+const sha256 = (value: string) => createHash("sha256").update(value).digest("hex");
+
+/** A folder as seen from one VS Code workspace, which gets its own host and chat history. */
 export class Project {
-  static async open(runtime: Runtime, cwd: string) {
+  static async open(runtime: Runtime, cwd: string, workspaceStorage: string) {
     const root = await realpath(cwd).catch(() => {
       throw new PiError("Couldn't open Pi's project folder.");
     });
-    const id = createHash("sha256").update(root).digest("hex");
-    return new Project(runtime, root, id);
+    const folderId = sha256(root);
+    const storage = resolve(workspaceStorage);
+    const id = sha256(JSON.stringify([pathKey(storage), root]));
+    return new Project(runtime, root, id, folderId, join(storage, "pi-history", folderId));
   }
 
   private constructor(
     readonly runtime: Runtime,
     readonly cwd: string,
     readonly id: string,
+    readonly folderId: string,
+    readonly history: string,
   ) {}
 
   get directory() {
@@ -177,6 +184,7 @@ export class Project {
               preload: options.preload,
               cwd: this.cwd,
               stateDir: join(this.directory, "ahp"),
+              history: this.history,
               agentDirectory: options.profile,
               port,
               token,

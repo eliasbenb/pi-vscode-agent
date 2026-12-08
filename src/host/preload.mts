@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { registerHooks } from "node:module";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { PI_AGENT_NAME } from "#/ahp/protocol";
 import { projectGuard, type Catalogue } from "#/host/guard";
@@ -12,6 +12,7 @@ const cli = pathToFileURL(realpathSync(process.argv[1]!));
 const host = new URL("../host/pi-host.js", cli).href;
 const serve = new URL("../host/serve.js", cli).href;
 const models = new URL("../pi/models.js", cli).href;
+const sessionCatalogue = new URL("../pi/session-catalogue.js", cli).href;
 const output = new URL("../pi/pi-output.js", cli).href;
 const outputConsumers = new Set(["event-mapper.js", "history.js"].map((name) => new URL(name, output).href));
 const wire = JSON.stringify(import.meta.url);
@@ -60,11 +61,31 @@ interface PiHost {
   host: { accept(transport: Transport): unknown };
 }
 
+const workspaceStorage = new WeakSet<object>();
+
+/** Replaces pi-ahp's profile-wide session tree, so the host only lists and resumes this workspace's chats. */
+export function workspaceSessions(
+  catalogue: (root: string) => Catalogue,
+  sessions: { create(cwd: string, directory: string, options: { id: string }): unknown },
+) {
+  const root = process.env.PI_VSCODE_HISTORY;
+  if (!root || !isAbsolute(root)) throw new Error("PI_VSCODE_HISTORY must name this workspace's Pi history");
+  const directory = join(root, "sessions");
+  const storage = {
+    catalogue: catalogue(root),
+    createSessionManager: (cwd: string, id: string) => sessions.create(cwd, directory, { id }),
+  };
+  workspaceStorage.add(storage);
+  return storage;
+}
+
 export async function wrapHost<T extends PiHost>(
   create: (options: HostOptions) => Promise<T>,
   options: HostOptions,
   storedDirectory: (file: string) => unknown,
 ) {
+  // Never fall back to the profile-wide history if pi-ahp stops building its storage through the hook.
+  if (!workspaceStorage.has(options.sessionStorage)) throw new Error("pi-ahp didn't use this workspace's Pi history");
   guard.scopeCatalogue(options.sessionStorage.catalogue, storedDirectory);
   const result = await create(options);
   const accept = result.host.accept.bind(result.host);
@@ -82,6 +103,13 @@ registerHooks({
 import { SessionManager } from ${JSON.stringify(pi)};
 import { wrapHost } from ${wire};
 export const createPiHost = (options) => wrapHost(original, options, (file) => SessionManager.open(file).getCwd());`;
+    } else if (context.parentURL === serve && specifier === "../pi/session-storage.js") {
+      const pi = nextResolve("@earendil-works/pi-coding-agent", { ...context, parentURL: sessionCatalogue }).url;
+      source = `import { PiSessionCatalogue } from ${JSON.stringify(sessionCatalogue)};
+import { SessionManager } from ${JSON.stringify(pi)};
+import { workspaceSessions } from ${wire};
+export const createDefaultPiSessionStorage = (metadata) =>
+  workspaceSessions((root) => new PiSessionCatalogue(root, metadata), SessionManager);`;
     } else if (context.parentURL === host && specifier === "../pi/models.js") {
       source = `import { buildAgentInfo as original } from ${JSON.stringify(models)};
 export * from ${JSON.stringify(models)};

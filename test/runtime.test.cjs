@@ -42,11 +42,15 @@ async function launch(t) {
     preload: path.resolve(__dirname, "../dist/test/host/preload.mjs"),
     cwd,
     stateDir: path.join(cwd, "state"),
+    history: path.join(cwd, "workspace storage", "history"),
     port: server.port,
     token: randomBytes(32).toString("base64url"),
     signal: AbortSignal.timeout(30000),
   };
 }
+
+const workspaceStorage = ({ cwd }, name = "workspace") =>
+  path.join(cwd, "workspaceStorage", name, "eliasbenb.pi-vscode-agent");
 
 test("parse only valid loopback port numbers", () => {
   assert.equal(parsePort(" 31415 "), 31415);
@@ -136,7 +140,9 @@ test("two project hosts coexist; two windows for one project share the listener 
   Object.defineProperty(runtime, "hostCli", { value: options.cli });
   const second = path.join(options.cwd, "project-two");
   await mkdir(second);
-  const [a, same, b] = await Promise.all([options.cwd, options.cwd, second].map((cwd) => Project.open(runtime, cwd)));
+  const [a, same, b] = await Promise.all(
+    [options.cwd, options.cwd, second].map((cwd) => Project.open(runtime, cwd, workspaceStorage(options))),
+  );
   const connect = (project) =>
     project.connect({
       node: options.node,
@@ -168,12 +174,53 @@ test("two project hosts coexist; two windows for one project share the listener 
   await runtime.withInstallation(options.signal, (s) => assertRuntimeIdle(runtime.storage, s));
 });
 
+test("two workspaces that select the same folder never share a host or its history", async (t) => {
+  const options = await launch(t);
+  const runtime = new Runtime(path.join(options.cwd, "storage"));
+  t.mock.method(runtime, "installed", async () => true);
+  Object.defineProperty(runtime, "hostCli", { value: options.cli });
+  const [folder, again, file] = await Promise.all(
+    ["folder", "folder", "code-workspace"].map((name) =>
+      Project.open(runtime, options.cwd, workspaceStorage(options, name)),
+    ),
+  );
+  assert.equal(folder.folderId, file.folderId);
+  assert.equal(folder.id, again.id);
+  assert.notEqual(folder.id, file.id);
+  assert.notEqual(folder.directory, file.directory);
+  assert.equal(folder.history, again.history);
+  assert.notEqual(folder.history, file.history);
+  assert(folder.history.startsWith(workspaceStorage(options, "folder") + path.sep));
+  assert(file.history.startsWith(workspaceStorage(options, "code-workspace") + path.sep));
+  const connect = (project) =>
+    project.connect({
+      node: options.node,
+      preload: options.preload,
+      remote: false,
+      signal: options.signal,
+      onFailure: assert.fail,
+    });
+  const [left, right, other] = await Promise.all([folder, again, file].map(connect));
+  try {
+    assert.equal(left.port, right.port);
+    assert.equal(left.token, right.token);
+    assert.notEqual(left.port, other.port);
+    assert.notEqual(left.token, other.token);
+    for (const project of [folder, file]) {
+      assert.equal(await readFile(path.join(project.directory, "ahp", "history-path"), "utf8"), project.history);
+      if (process.platform !== "win32") assert.equal((await stat(project.history)).mode & 0o777, 0o700);
+    }
+  } finally {
+    await Promise.all([left, right, other].map((lease) => lease.release()));
+  }
+});
+
 test("a project recovers from an expired lease even if its old host metadata is unreadable", async (t) => {
   const options = await launch(t);
   const runtime = new Runtime(path.join(options.cwd, "storage"));
   t.mock.method(runtime, "installed", async () => true);
   Object.defineProperty(runtime, "hostCli", { value: options.cli });
-  const project = await Project.open(runtime, options.cwd);
+  const project = await Project.open(runtime, options.cwd, workspaceStorage(options));
   const connect = () =>
     project.connect({
       node: options.node,
@@ -203,7 +250,7 @@ test("a previously used automatic port can be replaced without reusing another l
   const runtime = new Runtime(path.join(options.cwd, "storage"));
   t.mock.method(runtime, "installed", async () => true);
   Object.defineProperty(runtime, "hostCli", { value: options.cli });
-  const project = await Project.open(runtime, options.cwd);
+  const project = await Project.open(runtime, options.cwd, workspaceStorage(options));
   const connect = (port) =>
     project.connect({
       node: options.node,
@@ -329,8 +376,9 @@ test(
     assert(await runtime.installed());
     {
       const agentDirectory = path.join(options.cwd, "isolated-pi-profile");
-      const directory = path.join(agentDirectory, "sessions", "--test-project--");
+      const directory = path.join(options.history, "sessions");
       await mkdir(directory, { recursive: true });
+      await mkdir(agentDirectory);
       const model = await fakeModel();
       t.after(model.stop);
       await writeFile(
@@ -471,6 +519,29 @@ test(
       } finally {
         await restarted.stop();
       }
+      const other = await startHost({
+        ...options,
+        port: 0,
+        signal,
+        node,
+        cli,
+        agentDirectory,
+        remote: true,
+        stateDir: path.join(options.cwd, "other-state"),
+        history: path.join(options.cwd, "other workspace storage", "history"),
+      });
+      try {
+        const otherOptions = { ...options, port: other.port };
+        const [, listed, reopened] = await vscodeExchange(otherOptions, editor, [
+          list,
+          { method: "subscribe", params: { channel: draft } },
+        ]);
+        assert.deepEqual(listed.result.items, []);
+        assert(reopened.error);
+      } finally {
+        await other.stop();
+      }
+      await assert.rejects(readdir(path.join(agentDirectory, "sessions")), { code: "ENOENT" });
       await runtime.withInstallation(signal, () => runtime.uninstall());
       assert.equal(await runtime.installed(), false);
     }

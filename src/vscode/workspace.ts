@@ -8,6 +8,7 @@ export interface Preferences {
   manualEditorPort?: number;
   manualListenerPort?: number;
   agentsAddress?: string;
+  agentsToken?: string;
   active?: boolean;
   consent?: boolean;
 }
@@ -21,6 +22,8 @@ export function readPreferences(value: unknown): Preferences {
     manualListenerPort: validPort(value.manualListenerPort) ? value.manualListenerPort : undefined,
     manualEditorPort: validPort(value.manualEditorPort) ? value.manualEditorPort : undefined,
     agentsAddress: typeof value.agentsAddress === "string" ? parseLoopback(value.agentsAddress)?.address : undefined,
+    agentsToken:
+      typeof value.agentsToken === "string" && /^[a-f0-9]{64}$/.test(value.agentsToken) ? value.agentsToken : undefined,
     active: value.active === true,
     consent: value.consent === true,
   };
