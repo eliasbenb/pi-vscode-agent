@@ -38,6 +38,15 @@
     "typescript": "7.0.2"
   },
   "contributes": {
+    "icons": {
+      "pi-logo": {
+        "description": "Pi logo",
+        "default": {
+          "fontPath": "assets/pi-icons.woff",
+          "fontCharacter": "\\E000"
+        }
+      }
+    },
     "configurationDefaults": {
       "remote.portsAttributes": {
         "[\\\\/]eliasbenb\\.pi-vscode-agent[\\\\/]runtime-[^\\\\/]+[\\\\/]node_modules[\\\\/]pi-ahp[\\\\/]dist[\\\\/]bin[\\\\/]cli\\.js(?:[\"\\s]|$)": {

@@ -609,7 +609,7 @@ test("Agents reuses the running host after a cancelled port change", async (t) =
 
       await commands.get("piAgent.setUp")();
       assert.equal(status.visible, true);
-      assert.equal(status.text, "$(hubot) Pi");
+      assert.equal(status.text, "$(pi-logo)");
       assert.equal(contexts.get("piAgent.connected"), true);
       assert.equal(contexts.get("piAgent.enabled"), true);
 

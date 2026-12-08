@@ -99,7 +99,7 @@ class PiExtension {
     status.backgroundColor = undefined;
     if (connection) {
       const models = connection.host.health.modelCount;
-      status.text = models ? "$(hubot) Pi" : "$(warning) Pi";
+      status.text = models ? "$(pi-logo)" : "$(pi-logo) $(warning)";
       status.tooltip = models
         ? `Pi is running for ${connection.project.cwd} with ${models} model${models === 1 ? "" : "s"}. Click for Pi commands.`
         : "Pi has no models. Click to sign in.";
@@ -107,11 +107,11 @@ class PiExtension {
         ? { title: "Pi commands", command: "workbench.action.quickOpen", arguments: [">Pi: "] }
         : commandId("signIn");
     } else if (this.connecting) {
-      status.text = "$(sync~spin) Pi";
+      status.text = "$(pi-logo) $(sync~spin)";
       status.tooltip = "Pi is starting.";
       status.command = commandId("showDiagnostics");
     } else if (this.saved.active) {
-      status.text = "$(debug-disconnect) Pi";
+      status.text = "$(pi-logo) $(debug-disconnect)";
       status.tooltip = "Pi isn't running in this window. Click to restart the host.";
       status.backgroundColor = new vscode.ThemeColor("statusBarItem.warningBackground");
       status.command = commandId("restartHost");
