@@ -1,5 +1,35 @@
 # Changelog
 
+## [1.0.0](https://github.com/eliasbenb/pi-vscode-agent/compare/v0.2.0...v1.0.0) (2026-12-09)
+
+
+### ⚠ BREAKING CHANGES
+
+* **chat:** Pi needs the remoteAgentHost proposal enabled in argv.json, which Pi: Set Up Chat offers to do. Remove the chat.workspaceRemoteAgentHosts entries earlier versions added. Chats from 0.2.0 aren't listed.
+* **commands:** The `piAgent.agentDirectory` setting is renamed to `piAgent.profileDirectory`, and command IDs are renamed (`setup`->`setUp`, `login`->`signIn`, `openProfile`->`editProfile`, `update`->`reinstallRuntime`, `listenerPort`/`forwarding`->`configurePorts`, `diagnostics`->`showDiagnostics`, `remove`->`disconnect`). Existing settings and keybindings must be updated.
+* **profiles:** A blank `piAgent.agentDirectory` no longer falls back to `PI_CODING_AGENT_DIR` or Pi's default profile; it now uses the extension's managed profile, so existing users switch profiles and sign-ins.
+
+### Features
+
+* **chat:** give each workspace its own Pi host in its own window ([77f05f2](https://github.com/eliasbenb/pi-vscode-agent/commit/77f05f2f0eab56e162cefb5cac52c324d5b5a113))
+* **diagnostics:** add a copyable report with tokens redacted ([6b014f2](https://github.com/eliasbenb/pi-vscode-agent/commit/6b014f2b865c5b374c42aa06c7d7dc425d93f62a))
+* **diagnostics:** report installed pi-ahp and Pi versions and paths ([214d845](https://github.com/eliasbenb/pi-vscode-agent/commit/214d84598bcb3ac7e9818afe5ab67752d804cb81))
+* **ports:** change port forwarding without restarting Pi ([cbec070](https://github.com/eliasbenb/pi-vscode-agent/commit/cbec070e129c8f5555594db2b7a891b4263608aa))
+* **profile:** add import profile functionality to clone an existing config ([96ce62f](https://github.com/eliasbenb/pi-vscode-agent/commit/96ce62f08d0592e1941dc1ef4388be3209e7dd7b))
+* **profiles:** add managed Pi profiles and credential handling ([198f632](https://github.com/eliasbenb/pi-vscode-agent/commit/198f63295cd73d424f29b385de2191b52294c115))
+* **settings:** add piAgent.autoStart ([6ea0bbb](https://github.com/eliasbenb/pi-vscode-agent/commit/6ea0bbb0396ae4f2da1f79664ec4859b0de3189c))
+* **status:** show project, models and runtime in the tooltip ([a049806](https://github.com/eliasbenb/pi-vscode-agent/commit/a0498065c677e77f5af2c88888adb4b18f29b00a))
+
+
+### Bug Fixes
+
+* **chat:** stop open chats from turning read-only ([302cb60](https://github.com/eliasbenb/pi-vscode-agent/commit/302cb60d1ff2ab34726ddcb25bb84a7f070ab3c5))
+
+
+### Code Refactoring
+
+* **commands:** rename and consolidate commands ([6b71512](https://github.com/eliasbenb/pi-vscode-agent/commit/6b71512419cc56b96801783613e37d8362d8bf86))
+
 ## [0.2.0](https://github.com/eliasbenb/pi-vscode-agent/compare/v0.1.1...v0.2.0) (2026-12-08)
 
 
