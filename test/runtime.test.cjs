@@ -87,16 +87,16 @@ test("start and restart a host on the same port", async (t) => {
   await reopened.stop();
 });
 
-test("a listener without the project guard never passes readiness", async (t) => {
+test("a listener that isn't pi-ahp never passes readiness", async (t) => {
   const options = await launch(t);
-  const saved = process.env.PI_TEST_BARE_HOST;
-  process.env.PI_TEST_BARE_HOST = "1";
+  const saved = process.env.PI_TEST_FOREIGN_HOST;
+  process.env.PI_TEST_FOREIGN_HOST = "1";
   try {
     await assert.rejects(startHost(options), /didn't answer as a Pi host/);
     await assert.rejects(probe(options.port, options.token), /Couldn't reach Pi/);
   } finally {
-    if (saved === undefined) delete process.env.PI_TEST_BARE_HOST;
-    else process.env.PI_TEST_BARE_HOST = saved;
+    if (saved === undefined) delete process.env.PI_TEST_FOREIGN_HOST;
+    else process.env.PI_TEST_FOREIGN_HOST = saved;
   }
 });
 
@@ -313,7 +313,7 @@ test("a previously used automatic port can be replaced without reusing another l
   }
 });
 
-async function vscodeExchange({ port, token }, clientName, requests, { turnChannel, reconnectFirst } = {}) {
+async function vscodeExchange({ port, token }, clientName, requests, { turnChannel } = {}) {
   const ws = new WebSocket(`ws://127.0.0.1:${port}/?tkn=${token}`);
   const replies = [];
   const actions = [];
@@ -325,18 +325,15 @@ async function vscodeExchange({ port, token }, clientName, requests, { turnChann
       const clientId = randomUUID();
       const channel = "ahp-root://";
       const send = (id, method, params) => ws.send(JSON.stringify({ jsonrpc: "2.0", id, method, params }));
-      const initialize = () =>
+      ws.once("open", () =>
         send(1, "initialize", {
           channel,
           clientId,
           protocolVersions: ["1.1.0"],
           clientInfo: { name: clientName },
           initialSubscriptions: [channel],
-        });
-      ws.once("open", () => {
-        if (reconnectFirst) send(0, "reconnect", { channel, clientId, lastSeenServerSeq: 0, subscriptions: [channel] });
-        else initialize();
-      });
+        }),
+      );
       ws.on("message", (data) => {
         const text = Buffer.isBuffer(data) ? data : Array.isArray(data) ? Buffer.concat(data) : Buffer.from(data);
         const response = JSON.parse(text.toString("utf8"));
@@ -348,10 +345,6 @@ async function vscodeExchange({ port, token }, clientName, requests, { turnChann
         if (action) {
           actions.push(action);
           if (action.type === "chat/turnComplete") resolve([...replies, actions]);
-        }
-        if (reconnectFirst && response.id === 0) {
-          if (response.error?.code !== -32008) return reject(new Error("Pi did not require a fresh handshake"));
-          return initialize();
         }
         if (response.id !== replies.length + 1) return;
         if (response.id === 1 && !response.result) return reject(new Error("Pi did not initialize the test client"));
@@ -491,14 +484,23 @@ test(
             workingDirectories,
           },
         });
-        for (const client of [agents, editor]) {
-          const [, foreign] = await vscodeExchange(options, client, [attempt([pathToFileURL(otherProject).href])]);
-          assert.match(foreign.error.message, /outside this host's project/);
+        // A chat starts in whichever folder the client sends, and a remote window's own vscode-remote: folder
+        // reaches Pi as a path it can use.
+        const otherCwd = pathToFileURL(otherProject).href;
+        const foreign = [];
+        for (const [client, folder] of [
+          [agents, otherCwd],
+          [editor, `vscode-remote://wsl%2Bfixture${new URL(otherCwd).pathname}`],
+        ]) {
+          const request = attempt([folder]);
+          const [, created] = await vscodeExchange(options, client, [request]);
+          assert.equal(created.result, null);
+          foreign.push(request.params.channel);
         }
-        const [, leaked] = await vscodeExchange(options, agents, [
+        const [, reopened] = await vscodeExchange(options, agents, [
           { method: "subscribe", params: { channel: `ahp-session:/${otherId}` } },
         ]);
-        assert(leaked.error);
+        assert.equal(reopened.result.snapshot.resource, `ahp-session:/${otherId}`);
         const [init, created, opened, , events] = await vscodeExchange(
           options,
           editor,
@@ -508,7 +510,7 @@ test(
             subscribe,
             openChat,
           ],
-          { turnChannel: chat, reconnectFirst: true },
+          { turnChannel: chat },
         );
         assert(events.some((action) => action.type === "chat/delta"));
         assert(events.some((action) => action.type === "chat/toolCallComplete"));
@@ -525,7 +527,13 @@ test(
             params: { channel: saved },
           },
         ]);
-        assert(!sessions.result.items.some((session) => session.resource === `ahp-session:/${otherId}`));
+        for (const channel of [...foreign, `ahp-session:/${otherId}`])
+          assert(
+            sessions.result.items.some(
+              (session) => session.resource === channel && session.workingDirectories.includes(otherCwd),
+            ),
+            channel,
+          );
         assert(sessions.result.items.some((session) => session.resource === saved));
         assert(
           sessions.result.items.some(

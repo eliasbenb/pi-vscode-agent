@@ -94,8 +94,6 @@ interface Options {
   credentials?: CredentialSource;
   port?: number;
   remote: boolean;
-  /** The window's remote authority, so the host can read the window's `vscode-remote:` URIs. */
-  authority?: string;
   signal: AbortSignal;
   onFailure(error: PiError): void;
 }
@@ -208,7 +206,6 @@ export class Project {
               signal,
               lease: { directory, generation: basename(member) },
               remote: options.remote,
-              authority: options.authority,
             });
           };
           const renew = setInterval(() => void utimes(member, new Date(), new Date()).catch(() => {}), LEASE_HEARTBEAT);

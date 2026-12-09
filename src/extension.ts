@@ -381,7 +381,6 @@ class PiExtension {
               credentials: managed,
               port,
               remote,
-              authority: remote ? folder.uri.authority : undefined,
               signal,
               onFailure: (error) => this.invalidate(scope, error),
             }));

@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
 import WebSocket, { type RawData } from "ws";
-import { PROJECT_HOST_ROUTING } from "#/ahp/protocol";
 import { fileUriKey, isRecord, LOOPBACK, PiError, validPort, validToken } from "#/common";
 import { AHP_VERSION } from "#/host/versions";
 
@@ -31,8 +30,6 @@ function parseHealth(value: unknown): Health | undefined {
     value.serverInfo.version !== AHP_VERSION ||
     value.protocolVersion !== "1.1.0" ||
     typeof value.defaultDirectory !== "string" ||
-    !isRecord(value._meta) ||
-    value._meta[PROJECT_HOST_ROUTING] !== true ||
     !Array.isArray(value.snapshots)
   )
     return;

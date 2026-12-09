@@ -4,8 +4,8 @@ import { isAbsolute, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { PI_AGENT_NAME } from "#/ahp/protocol";
 import { BROKER_ENV, BROKER_FILE, serveBroker } from "#/host/broker";
-import { projectGuard, type Catalogue } from "#/host/guard";
 import { LEASE_TTL, suspendAware, WINDOW_MARKER } from "#/host/lease-policy";
+import { remoteTransport, type Transport } from "#/host/remote-uris";
 
 export { chatUsage } from "#/host/usage";
 
@@ -20,6 +20,7 @@ const outputConsumers = new Set(["event-mapper.js", "history.js"].map((name) => 
 const wire = JSON.stringify(import.meta.url);
 const lease = process.env.PI_VSCODE_LEASE;
 const generation = process.env.PI_VSCODE_GENERATION;
+const remote = process.env.PI_VSCODE_REMOTE === "1";
 const broker = process.env[BROKER_ENV] === "1" ? await startBroker() : undefined;
 let credentialsHooked = false;
 
@@ -61,16 +62,8 @@ function live(directory: string) {
   }
 }
 
-const guard = projectGuard(
-  process.cwd(),
-  process.env.PI_VSCODE_REMOTE === "1",
-  () => !lease || live(lease),
-  process.env.PI_VSCODE_AUTHORITY || undefined,
-);
-
-type Transport = Parameters<typeof guard.wrap>[0];
 interface HostOptions {
-  sessionStorage: { catalogue: Catalogue };
+  sessionStorage: object;
 }
 interface PiHost {
   host: { accept(transport: Transport): unknown };
@@ -80,7 +73,7 @@ const workspaceStorage = new WeakSet<object>();
 
 /** Replaces pi-ahp's profile-wide session tree, so the host only lists and resumes this workspace's chats. */
 export function workspaceSessions(
-  catalogue: (root: string) => Catalogue,
+  catalogue: (root: string) => unknown,
   sessions: { create(cwd: string, directory: string, options: { id: string }): unknown },
 ) {
   const root = process.env.PI_VSCODE_HISTORY;
@@ -169,18 +162,15 @@ export function managedServices(pi: PiSdk, AuthStorage: AuthStorage) {
   };
 }
 
-export async function wrapHost<T extends PiHost>(
-  create: (options: HostOptions) => Promise<T>,
-  options: HostOptions,
-  storedDirectory: (file: string) => unknown,
-) {
+export async function wrapHost<T extends PiHost>(create: (options: HostOptions) => Promise<T>, options: HostOptions) {
   // Never fall back to the profile-wide history if pi-ahp stops building its storage through the hook.
   if (!workspaceStorage.has(options.sessionStorage)) throw new Error("pi-ahp didn't use this workspace's Pi history");
   if (broker && !credentialsHooked) throw new Error("pi-ahp didn't use the extension's Pi credentials");
-  guard.scopeCatalogue(options.sessionStorage.catalogue, storedDirectory);
   const result = await create(options);
-  const accept = result.host.accept.bind(result.host);
-  result.host.accept = (transport) => accept(guard.wrap(transport));
+  if (remote) {
+    const accept = result.host.accept.bind(result.host);
+    result.host.accept = (transport) => accept(remoteTransport(transport));
+  }
   return result;
 }
 
@@ -189,11 +179,9 @@ registerHooks({
   resolve(specifier, context, nextResolve) {
     let source: string;
     if (context.parentURL === serve && specifier === "./pi-host.js") {
-      const pi = nextResolve("@earendil-works/pi-coding-agent", { ...context, parentURL: host }).url;
       source = `import { createPiHost as original } from ${JSON.stringify(host)};
-import { SessionManager } from ${JSON.stringify(pi)};
 import { wrapHost } from ${wire};
-export const createPiHost = (options) => wrapHost(original, options, (file) => SessionManager.open(file).getCwd());`;
+export const createPiHost = (options) => wrapHost(original, options);`;
     } else if (context.parentURL === serve && specifier === "../pi/session-storage.js") {
       const pi = nextResolve("@earendil-works/pi-coding-agent", { ...context, parentURL: sessionCatalogue }).url;
       source = `import { PiSessionCatalogue } from ${JSON.stringify(sessionCatalogue)};
@@ -244,7 +232,7 @@ if (lease) {
   const mayJudge = suspendAware();
   const watch = setInterval(() => {
     // After a suspend, give the window's heartbeat time to refresh its marker before judging it stale.
-    if (mayJudge() && (!live(lease) || !guard.alive())) {
+    if (mayJudge() && !live(lease)) {
       clearInterval(watch);
       shutdown();
     }
