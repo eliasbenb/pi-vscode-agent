@@ -17,19 +17,13 @@
 * **ports:** change port forwarding without restarting Pi ([cbec070](https://github.com/eliasbenb/pi-vscode-agent/commit/cbec070e129c8f5555594db2b7a891b4263608aa))
 * **profile:** add import profile functionality to clone an existing config ([96ce62f](https://github.com/eliasbenb/pi-vscode-agent/commit/96ce62f08d0592e1941dc1ef4388be3209e7dd7b))
 * **profiles:** add managed Pi profiles and credential handling ([198f632](https://github.com/eliasbenb/pi-vscode-agent/commit/198f63295cd73d424f29b385de2191b52294c115))
-* **registration:** offer to replace an unowned Chat host entry ([589ebc2](https://github.com/eliasbenb/pi-vscode-agent/commit/589ebc286fb91dbf001535a329d0dbfa9f00bb06))
 * **settings:** add piAgent.autoStart ([6ea0bbb](https://github.com/eliasbenb/pi-vscode-agent/commit/6ea0bbb0396ae4f2da1f79664ec4859b0de3189c))
 * **status:** show project, models and runtime in the tooltip ([a049806](https://github.com/eliasbenb/pi-vscode-agent/commit/a0498065c677e77f5af2c88888adb4b18f29b00a))
-* **workspace:** implement per-workspace chat history and session management ([2715180](https://github.com/eliasbenb/pi-vscode-agent/commit/2715180d76f3b8688b3fb61f4f2811231bfdee4d))
 
 
 ### Bug Fixes
 
-* **api:** keep working once VS Code finalizes the proposed API ([c7a83fc](https://github.com/eliasbenb/pi-vscode-agent/commit/c7a83fc97e35f2bc8b99aae6a28d0cbbe3ae4061))
 * **chat:** stop open chats from turning read-only ([302cb60](https://github.com/eliasbenb/pi-vscode-agent/commit/302cb60d1ff2ab34726ddcb25bb84a7f070ab3c5))
-* **guard:** handle folder paths sent as vscode URIs ([e4a5c1a](https://github.com/eliasbenb/pi-vscode-agent/commit/e4a5c1a88b10d23c2250ada680262ba265a60d32))
-* **protocol:** request a fresh handshake instead of letting the next chat fail on a window reconnection ([24d170d](https://github.com/eliasbenb/pi-vscode-agent/commit/24d170d1f8d5ea7b1c90233993d73fd3b25df086))
-* **settings:** append before removing a Chat host entry ([ca39a00](https://github.com/eliasbenb/pi-vscode-agent/commit/ca39a003751442d846a16ed493723feed72259a3))
 
 
 ### Code Refactoring
