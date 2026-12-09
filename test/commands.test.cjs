@@ -3,7 +3,10 @@ const { readdirSync, readFileSync, statSync } = require("node:fs");
 const path = require("node:path");
 const { test } = require("node:test");
 const { COMMANDS, COMMAND_MENTION, commandId, mentionedCommands } = require("#/commands");
-const { contributes } = require("#/package.json");
+const { PROPOSAL } = require("#/vscode/argv");
+const manifest = require("#/package.json");
+
+const { contributes } = manifest;
 
 const root = path.resolve(__dirname, "..");
 function sources(directory) {
@@ -49,4 +52,16 @@ test("a message's command mentions become its buttons, once each and in order", 
   );
   assert.deepEqual(mentionedCommands("Pi: Couldn't reach Pi. Try Pi: Restart Host."), ["restartHost"]);
   assert.deepEqual(mentionedCommands("Run Agents: Add Remote Agent Host."), []);
+});
+
+test("the extension runs where the workspace is and uses one proposed API, which CI publishes with", () => {
+  assert.deepEqual(manifest.extensionKind, ["workspace"]);
+  // The Agents window connects to the host itself.
+  assert.equal(manifest.capabilities.agentsWindow.supported, false);
+  assert.deepEqual(manifest.enabledApiProposals, [PROPOSAL]);
+  const ci = readFileSync(path.join(root, ".github", "workflows", "ci.yml"), "utf8");
+  assert.deepEqual(
+    [...ci.matchAll(/--allow-proposed-apis (\S+)/g)].map(([, proposal]) => proposal),
+    [PROPOSAL],
+  );
 });

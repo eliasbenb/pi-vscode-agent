@@ -1,7 +1,7 @@
-import { requestPi, ROOT_CHANNEL, type ProjectListener } from "#/ahp/client";
-import { fileUriKey, isRecord, PiError } from "#/common";
+import { request, ROOT_CHANNEL, type Listener } from "#/ahp/client";
+import { isRecord, PiError } from "#/common";
 
-export interface SavedPiSession {
+export interface SavedSession {
   resource: string;
   title: string;
   modifiedAt?: string;
@@ -9,47 +9,30 @@ export interface SavedPiSession {
 
 const SESSION_CHANNEL = /^ahp-session:\/[^/?#\s]+$/;
 
-export async function listPiSessionPage(listener: ProjectListener, cursor?: string) {
-  const result = await requestPi(listener, {
+export async function listSessions(listener: Listener, cursor?: string) {
+  const result = await request(listener, {
     method: "listSessions",
     params: { channel: ROOT_CHANNEL, limit: 50, cursor },
   });
   if (!isRecord(result) || !Array.isArray(result.items))
     throw new PiError("Pi returned an invalid session list. Run Pi: Restart Host and try again.");
-  const cwd = fileUriKey(listener.directory);
-  const items: SavedPiSession[] = [];
+  const items: SavedSession[] = [];
   for (const entry of result.items as unknown[]) {
-    // Independently check the host's catalogue before offering a session for deletion.
-    if (
-      !cwd ||
-      !isRecord(entry) ||
-      entry.provider !== "pi" ||
-      typeof entry.resource !== "string" ||
-      !SESSION_CHANNEL.test(entry.resource) ||
-      !Array.isArray(entry.workingDirectories) ||
-      !entry.workingDirectories.some((uri: unknown) => fileUriKey(uri) === cwd)
-    )
-      continue;
-    const title =
-      typeof entry.title === "string" && entry.title.trim()
-        ? entry.title.replace(/\s+/g, " ").trim().slice(0, 160)
-        : "Untitled session";
+    if (!isRecord(entry) || entry.provider !== "pi" || typeof entry.resource !== "string") continue;
+    if (!SESSION_CHANNEL.test(entry.resource)) continue;
+    const title = typeof entry.title === "string" ? entry.title.replace(/\s+/g, " ").trim().slice(0, 160) : "";
     items.push({
       resource: entry.resource,
-      title,
+      title: title || "Untitled session",
       modifiedAt: typeof entry.modifiedAt === "string" ? entry.modifiedAt : undefined,
     });
   }
-  const nextCursor =
-    typeof result.nextCursor === "string" && result.nextCursor !== cursor ? result.nextCursor : undefined;
-  return { items, nextCursor };
+  return { items, nextCursor: typeof result.nextCursor === "string" ? result.nextCursor : undefined };
 }
 
-// Call only after user confirmation, never during editor disposal.
-export async function deletePiSession(listener: ProjectListener, session: SavedPiSession) {
-  if (!SESSION_CHANNEL.test(session.resource))
-    throw new PiError("Invalid Pi session. Select it again before deleting.");
-  const result = await requestPi(listener, { method: "disposeSession", params: { channel: session.resource } });
+/** pi-ahp refuses deletions from VS Code's own Chat UI, so this is how a person deletes a session. */
+export async function deleteSession(listener: Listener, session: SavedSession) {
+  const result = await request(listener, { method: "disposeSession", params: { channel: session.resource } });
   if (result !== null)
     throw new PiError("Pi returned an unexpected deletion response. Check the session list before retrying.");
 }

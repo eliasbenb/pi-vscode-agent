@@ -1,12 +1,13 @@
-import { type HostLease } from "#/host/project";
-
-/** Shutdown waits for resource changes, never for dialogs that cannot be cancelled. */
+/**
+ * One run of Pi in a window. Closing it cancels the steps in flight, waits for them, then takes the host out of
+ * Chat and stops it. Don't run dialogs in it: closing can't cancel those.
+ */
 export class HostLifecycle {
   private readonly abort = new AbortController();
   private readonly pending = new Set<Promise<unknown>>();
   private closing?: Promise<void>;
-  lease?: HostLease;
-  unregister?: () => Promise<void>;
+  host?: { stop(): Promise<void> };
+  registration?: { dispose(): unknown };
   readonly signal = this.abort.signal;
 
   run<T>(work: (signal: AbortSignal) => Promise<T>) {
@@ -19,15 +20,14 @@ export class HostLifecycle {
     return operation.finally(() => this.pending.delete(operation));
   }
 
-  close(forget = false) {
+  close() {
     this.abort.abort();
     return (this.closing ??= (async () => {
       await Promise.allSettled(this.pending);
       try {
-        // Stop serving early if this is the final project window, even if Settings are blocked.
-        await this.lease?.release(forget);
+        this.registration?.dispose();
       } finally {
-        await this.unregister?.();
+        await this.host?.stop();
       }
     })());
   }

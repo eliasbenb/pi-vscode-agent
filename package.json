@@ -2,7 +2,7 @@
   "name": "pi-vscode-agent",
   "displayName": "Pi Agent AHP",
   "version": "0.2.0",
-  "description": "Run Pi in VS Code's native Chat and Agents window using a remote agent host.",
+  "description": "Run Pi in VS Code's native Chat and Agents window.",
   "categories": [
     "AI",
     "Chat"
@@ -198,5 +198,8 @@
     "virtualWorkspaces": {
       "supported": false
     }
-  }
+  },
+  "enabledApiProposals": [
+    "remoteAgentHost"
+  ]
 }

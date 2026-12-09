@@ -1,11 +1,14 @@
+import { createHash } from "node:crypto";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const LOOPBACK = "127.0.0.1";
 
-/** Only use this for errors that can be shown to the user. */
+/** An error whose message is written for the person using Pi. */
 export class PiError extends Error {}
 export class PortInUse extends PiError {}
+
+export const sha256 = (value: string) => createHash("sha256").update(value).digest("hex");
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);

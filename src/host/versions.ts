@@ -1,3 +1,3 @@
 export const AHP_VERSION = "0.6.5";
-// Keep the login CLI on the Pi version bundled with pi-ahp.
+// The Pi that pi-ahp depends on, so that Pi: Sign In runs the same version as Chat.
 export const PI_VERSION = "1.8.0";

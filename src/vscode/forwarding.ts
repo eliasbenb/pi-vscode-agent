@@ -3,6 +3,7 @@ import { LOOPBACK, parseLoopback, PiError } from "#/common";
 
 export const FORWARDING_SETTING = "remote.localPortHost";
 
+/** Where VS Code on the person's computer reaches Pi. The address is always a loopback one. */
 export type EditorEndpoint = {
   address: string;
   port: number;
@@ -26,12 +27,12 @@ export async function resolveForwardedEndpoint(
   resolveExternalUri: (uri: string) => PromiseLike<string>,
   signal: AbortSignal,
 ): Promise<EditorEndpoint | undefined> {
-  // VS Code forwards 0.0.0.0 as remote loopback. If asExternalUri echoes the input, reject it.
+  // VS Code forwards 0.0.0.0 as the remote's loopback. If it echoes the address back, nothing was forwarded.
   const timeout = new AbortController();
   const wait = AbortSignal.any([timeout.signal, signal]);
   try {
     signal.throwIfAborted();
-    // Send no token to the resolver. Accept only a plain loopback TCP forward.
+    // The resolver never sees the token, and only a plain loopback forward is accepted.
     const resolved = await Promise.race([
       Promise.resolve()
         .then(() => resolveExternalUri(`http://0.0.0.0:${port}/`))

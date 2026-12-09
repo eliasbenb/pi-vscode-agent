@@ -107,7 +107,7 @@ async function desktop(t) {
   const hook = t.mock.method(Module, "_load", function (id, ...args) {
     return id === "vscode" ? vscode : Reflect.apply(load, this, [id, ...args]);
   });
-  for (const id of ["#/vscode/managed-profile", "#/vscode/desktop-lock"]) delete require.cache[require.resolve(id)];
+  for (const id of ["#/vscode/managed-profile", "#/vscode/desktop"]) delete require.cache[require.resolve(id)];
   const { ManagedProfile } = require("#/vscode/managed-profile");
   hook.mock.restore();
   // One secret store, seen by each window after a delay, as VS Code propagates it between windows.

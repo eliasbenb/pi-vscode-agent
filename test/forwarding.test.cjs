@@ -1,6 +1,6 @@
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
-const { checkPrivateForwarding, directEndpoint, resolveForwardedEndpoint } = require("#/connection/forwarding");
+const { checkPrivateForwarding, directEndpoint, resolveForwardedEndpoint } = require("#/vscode/forwarding");
 
 const { contributes } = require("#/package.json");
 
