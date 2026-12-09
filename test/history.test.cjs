@@ -7,6 +7,8 @@ const { test } = require("node:test");
 const { randomUUID } = require("node:crypto");
 
 const preload = path.resolve(__dirname, "../dist/test/host/preload.mjs");
+// Not the variables of a Pi host these tests may run in.
+const inherited = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("PI_")));
 
 // pi-ahp's module layout and storage contract, reduced to what the preload hooks.
 const FILES = {
@@ -101,7 +103,7 @@ async function fixture(t) {
     new Promise((resolve, reject) => {
       const child = spawn(process.execPath, ["--import", preload, cli, ...args], {
         cwd: folder,
-        env: { ...process.env, PI_CODING_AGENT_DIR: profile, PI_VSCODE_HISTORY: history, ...extra },
+        env: { ...inherited, PI_CODING_AGENT_DIR: profile, PI_VSCODE_HISTORY: history, ...extra },
         stdio: ["pipe", "pipe", "pipe"],
       });
       let stdout = "";
