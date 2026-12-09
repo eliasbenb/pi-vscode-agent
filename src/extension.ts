@@ -59,6 +59,8 @@ const environment = () => `${vscode.env.remoteName ?? "local"} (${process.platfo
 class PiExtension {
   private readonly runtime: Runtime;
   private readonly profiles: ProfileCommands;
+  /** VS Code reads argv.json only when it starts, so this can't change while the extension runs. */
+  private readonly api = apiState();
   private readonly lifetime = new AbortController();
   private readonly output = vscode.window.createOutputChannel("Pi");
   private readonly recentLog: string[] = [];
@@ -79,10 +81,6 @@ class PiExtension {
       notify: (message) => this.commandNotice(vscode.window.showInformationMessage, message),
       report: (error) => this.report(error),
     });
-  }
-
-  private get api() {
-    return apiState(this.context.extension);
   }
 
   activate() {

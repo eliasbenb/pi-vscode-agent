@@ -10,12 +10,21 @@ import { withDesktopDocument } from "#/vscode/desktop";
  */
 export type ApiState = "enabled" | "disabled" | "unsupported";
 
-export function apiState(extension: vscode.Extension<unknown>): ApiState {
+/**
+ * Asks the API rather than reading the extension's declared proposals, which VS Code also empties once a proposal
+ * is finalized and every extension may use it.
+ */
+export function apiState(): ApiState {
   const chat = vscode.chat as Partial<typeof vscode.chat> | undefined;
   if (typeof chat?.registerRemoteAgentHost !== "function") return "unsupported";
-  // VS Code empties the declared proposals of an extension it doesn't let use them.
-  const declared: unknown = (extension.packageJSON as { enabledApiProposals?: unknown }).enabledApiProposals;
-  return Array.isArray(declared) && declared.includes(PROPOSAL) ? "enabled" : "disabled";
+  try {
+    // VS Code checks the proposal before the host, and refuses an unnamed host before adding it.
+    chat.registerRemoteAgentHost({ name: "", address: "" }).dispose();
+  } catch (error) {
+    if (error instanceof Error && /\bAPI proposal\b/i.test(error.message) && error.message.includes(PROPOSAL))
+      return "disabled";
+  }
+  return "enabled";
 }
 
 /** Asks to list Pi in argv.json, and does. Returns whether it did, after which VS Code must restart. */

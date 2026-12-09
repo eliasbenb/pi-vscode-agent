@@ -65,15 +65,14 @@ function memento(stores, prefix) {
 }
 
 /**
- * A window's extension context. Windows share the desktop's global state and secrets. VS Code empties
- * `proposals` for an extension that argv.json doesn't list.
+ * A window's extension context. Windows share the desktop's global state and secrets. `api` is how this
+ * run of VS Code treats the remoteAgentHost proposal: `enabled` through argv.json, `disabled`, or
+ * `finalized`, when every extension may use it but VS Code no longer lists it among the extension's
+ * proposals.
  */
-function context({
-  proposals = ["remoteAgentHost"],
-  stores = new Map(),
-  workspace = `workspace-${count++}`,
-  machine = "global",
-} = {}) {
+function context({ api = "enabled", stores = new Map(), workspace = `workspace-${count++}`, machine = "global" } = {}) {
+  state.proposalAllowed = api !== "disabled";
+  const proposals = api === "enabled" ? ["remoteAgentHost"] : [];
   return {
     stores,
     subscriptions: [],
@@ -118,7 +117,7 @@ test("without the proposed API, Set Up Chat lists Pi in argv.json, asks to quit 
   const project = await folder("project");
   vscode.workspace.workspaceFolders = [project];
   const stores = new Map();
-  extension.activate(context({ proposals: [], stores, workspace: "first" }));
+  extension.activate(context({ api: "disabled", stores, workspace: "first" }));
   assert.equal(state.messages[0].text, "Use Pi in Chat?");
   assert.equal(status.visible, false);
 
@@ -160,7 +159,7 @@ test("without the proposed API, Set Up Chat lists Pi in argv.json, asks to quit 
 
 test("a workspace that used Pi says why Pi isn't in Chat; an old VS Code can't run Pi", async () => {
   vscode.workspace.workspaceFolders = [await folder("project")];
-  const window = context({ proposals: [], workspace: "used" });
+  const window = context({ api: "disabled", workspace: "used" });
   window.stores.set("used:pi.workspace", { active: true });
   extension.activate(window);
   await settle();
@@ -169,10 +168,23 @@ test("a workspace that used Pi says why Pi isn't in Chat; an old VS Code can't r
   assert.equal(status.text, "$(pi-logo) $(warning)");
   assert.equal(hosts.length, 0);
 
+  await extension.deactivate();
+
   delete vscode.chat.registerRemoteAgentHost;
+  extension.activate(context());
   await run("setUp");
   assert.match(state.errors.at(-1), /can't add Pi to Chat. Update VS Code/);
   assert.equal(await fs.readFile(argv, "utf8"), ARGV);
+});
+
+test("once VS Code finalizes the API, Pi uses it without argv.json", async () => {
+  vscode.workspace.workspaceFolders = [await folder("project")];
+  extension.activate(context({ api: "finalized" }));
+  await run("setUp");
+  assert.deepEqual(state.errors, []);
+  assert(!modals().includes("Let Pi add itself to Chat?"));
+  assert.equal(await fs.readFile(argv, "utf8"), ARGV);
+  assert.deepEqual(state.registered, [{ name: "project", address: "127.0.0.1:31415", connectionToken: TOKEN }]);
 });
 
 test("Set Up Chat starts the workspace's host and adds it to this window's Chat only", async () => {

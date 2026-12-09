@@ -252,7 +252,13 @@ function fakeVscode(desktop) {
       },
     },
   };
+  // As VS Code does, check that the extension may use the proposal, then the host, before adding it.
   function registerRemoteAgentHost(host) {
+    if (!state.proposalAllowed)
+      throw new Error(
+        "Extension 'eliasbenb.pi-vscode-agent' CANNOT use API proposal: remoteAgentHost.\nIts package.json#enabledApiProposals-property declares:  but NOT remoteAgentHost.",
+      );
+    if (typeof host?.name !== "string" || !host.name.trim()) throw new Error("A remote agent host needs a name.");
     const entry = { ...host };
     state.registered.push(entry);
     return { dispose: () => state.registered.splice(state.registered.indexOf(entry) >>> 0, 1) };
@@ -272,6 +278,8 @@ function fakeVscode(desktop) {
       closeTerminal: [],
       configurationListeners: [],
       clipboard: "",
+      /** VS Code lets the extension use the remoteAgentHost API: argv.json lists it, or the API is final. */
+      proposalAllowed: true,
       /** Answers a dialog or notification. By default, modal dialogs take their first action. */
       answer: (_kind, _message, options, actions) => (options?.modal ? actions[0] : undefined),
       pick: async () => undefined,
