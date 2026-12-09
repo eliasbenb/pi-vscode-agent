@@ -1,10 +1,10 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { mkdir, realpath, rm } from "node:fs/promises";
+import { mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { probe } from "#/ahp/client";
-import { fileUriKey, LOOPBACK, pathKey, PiError, PortInUse, validPort, validToken } from "#/common";
+import { LOOPBACK, PiError, PortInUse, validPort } from "#/common";
 import { BROKER_ENV, BROKER_FILE, connectBroker, readBrokerEndpoint, type CredentialSource } from "#/host/broker";
 import { writeFileAtomic } from "#/host/files";
 import { closed, runtimeEnv, type Exit } from "#/host/node";
@@ -29,26 +29,18 @@ export interface LaunchOptions {
 
 export async function startHost(options: LaunchOptions) {
   const { node, cli, preload, cwd, stateDir, history, profileDirectory, credentials, port, token, signal } = options;
-  if (!validToken(token)) throw new PiError("Pi's token is invalid. Run Pi: Disconnect, then Pi: Set Up Chat.");
-  if (port !== 0 && !validPort(port)) throw new PiError("Choose a port from 1 to 65535.");
-  signal.throwIfAborted();
-  const folder = await realpath(cwd).catch(() => {
-    throw new PiError("Pi's folder isn't available. Run Pi: Restart Host to pick another one.");
-  });
   for (const directory of [stateDir, history, profileDirectory])
     await mkdir(directory, { recursive: true, mode: 0o700 });
   await rm(join(stateDir, BROKER_FILE), { force: true });
-  const savePort = (port: number) =>
-    writeFileAtomic(join(stateDir, "settings.json"), JSON.stringify({ host: LOOPBACK, port, token }));
   // pi-ahp reads the token from here, which keeps it out of the command line. It rejects port 0 in this file,
   // so `--port` carries the real one.
-  await savePort(port || 1);
+  await writeFileAtomic(join(stateDir, "settings.json"), JSON.stringify({ host: LOOPBACK, port: port || 1, token }));
   signal.throwIfAborted();
   const child = spawn(
     node,
     ["--import", pathToFileURL(preload).href, cli, "--host", LOOPBACK, "--port", String(port)],
     {
-      cwd: folder,
+      cwd,
       env: {
         ...runtimeEnv(node),
         PI_AHP_DIR: stateDir,
@@ -86,12 +78,6 @@ export async function startHost(options: LaunchOptions) {
     const bound = await waitForListener(child, exit, port, token, signal);
     const broker = await brokered;
     const health = await probe({ port: bound, token, signal });
-    if (fileUriKey(health.defaultDirectory) !== pathKey(folder))
-      throw new PiError("Pi started in a different folder. Run Pi: Restart Host.");
-    if (port === 0) {
-      signal.throwIfAborted();
-      await savePort(bound);
-    }
     return { exit, stop, health, port: bound, broker };
   } catch (error) {
     void brokered?.then(

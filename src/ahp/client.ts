@@ -12,7 +12,6 @@ export interface Listener {
 }
 
 export interface Health {
-  defaultDirectory: string;
   modelCount: number;
 }
 
@@ -28,7 +27,6 @@ function parseHealth(value: unknown): Health | undefined {
     value.serverInfo.name !== "pi-ahp" ||
     value.serverInfo.version !== AHP_VERSION ||
     value.protocolVersion !== "1.1.0" ||
-    typeof value.defaultDirectory !== "string" ||
     !Array.isArray(value.snapshots)
   )
     return;
@@ -38,7 +36,6 @@ function parseHealth(value: unknown): Health | undefined {
   if (!isRecord(root) || !isRecord(root.state) || !Array.isArray(root.state.agents)) return;
   const agents: unknown[] = root.state.agents;
   return {
-    defaultDirectory: value.defaultDirectory,
     modelCount: agents.reduce<number>(
       (n, agent) => n + (isRecord(agent) && Array.isArray(agent.models) ? agent.models.length : 0),
       0,

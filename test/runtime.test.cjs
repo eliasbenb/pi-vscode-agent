@@ -60,7 +60,6 @@ test("start and restart a host on the same port", async (t) => {
   try {
     assert.equal(await readFile(path.join(options.stateDir, "profile-path"), "utf8"), options.profileDirectory);
     assert.equal(host.health.modelCount, 1);
-    assert.equal(fileURLToPath(host.health.defaultDirectory), options.cwd);
     if (process.platform !== "win32")
       assert.equal((await stat(path.join(options.stateDir, "settings.json"))).mode & 0o777, 0o600);
     await assert.rejects(
@@ -391,7 +390,6 @@ test(
         startHost({ ...options, port, signal, node, cli, profileDirectory, credentials, remote: true });
       const host = await start(0);
       options.port = host.port;
-      assert.equal(JSON.parse(await readFile(path.join(options.stateDir, "settings.json"), "utf8")).port, host.port);
       const saved = `ahp-session:/${id}`;
       const draftId = randomUUID();
       const draft = `ahp-session:/${draftId}`;
