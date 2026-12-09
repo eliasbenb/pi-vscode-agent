@@ -1,6 +1,4 @@
 import { createHash } from "node:crypto";
-import { resolve } from "node:path";
-import { fileURLToPath } from "node:url";
 
 export const LOOPBACK = "127.0.0.1";
 
@@ -33,18 +31,4 @@ export function parseLoopback(authority: string) {
   const host = match?.[1]?.toLowerCase();
   const port = parsePort(match?.[2] ?? "");
   if (host && port) return { address: `${host}:${port}`, port };
-}
-
-export function pathKey(path: string) {
-  const normalized = resolve(path);
-  return process.platform === "win32" ? normalized.toLowerCase() : normalized;
-}
-
-export function fileUriKey(uri: unknown): string | undefined {
-  if (typeof uri !== "string") return;
-  try {
-    return pathKey(fileURLToPath(uri));
-  } catch {
-    return;
-  }
 }
