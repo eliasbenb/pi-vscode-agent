@@ -1,19 +1,12 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { randomUUID } from "node:crypto";
-import { mkdir, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, realpath, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { probe } from "#/ahp/client";
 import { fileUriKey, LOOPBACK, pathKey, PiError, PortInUse, validPort, validToken } from "#/common";
-import {
-  BROKER_ENV,
-  BROKER_FILE,
-  connectBroker,
-  readBrokerEndpoint,
-  type BrokerConnection,
-  type CredentialSource,
-} from "#/host/broker";
+import { BROKER_ENV, BROKER_FILE, connectBroker, readBrokerEndpoint, type CredentialSource } from "#/host/broker";
+import { writeFileAtomic } from "#/host/files";
 import { closed, runtimeEnv, type Exit } from "#/host/node";
 
 export interface LaunchOptions {
@@ -23,73 +16,49 @@ export interface LaunchOptions {
   cwd: string;
   stateDir: string;
   history: string;
-  agentDirectory: string;
+  profileDirectory: string;
   /** Serve Pi's credentials from VS Code instead of the profile's auth.json. */
   credentials?: CredentialSource;
+  /** 0 lets the system choose. */
   port: number;
   token: string;
-  signal: AbortSignal;
-  lease?: { directory: string; generation: string };
   /** Pi serves a remote window, which sends `vscode-remote:` URIs. */
   remote?: boolean;
+  signal: AbortSignal;
 }
 
-export async function startHost({
-  node,
-  cli,
-  preload,
-  cwd,
-  stateDir,
-  history,
-  agentDirectory,
-  credentials,
-  port,
-  token,
-  signal,
-  lease,
-  remote,
-}: LaunchOptions) {
+export async function startHost(options: LaunchOptions) {
+  const { node, cli, preload, cwd, stateDir, history, profileDirectory, credentials, port, token, signal } = options;
   if (!validToken(token)) throw new PiError("Pi's token is invalid. Run Pi: Disconnect, then Pi: Set Up Chat.");
   if (port !== 0 && !validPort(port)) throw new PiError("Choose a port from 1 to 65535.");
   signal.throwIfAborted();
-  const directory = await realpath(cwd).catch(() => {
+  const folder = await realpath(cwd).catch(() => {
     throw new PiError("Pi's folder isn't available. Run Pi: Restart Host to pick another one.");
   });
-  await mkdir(stateDir, { recursive: true, mode: 0o700 });
-  await mkdir(history, { recursive: true, mode: 0o700 });
-  await mkdir(agentDirectory, { recursive: true, mode: 0o700 });
+  for (const directory of [stateDir, history, profileDirectory])
+    await mkdir(directory, { recursive: true, mode: 0o700 });
   await rm(join(stateDir, BROKER_FILE), { force: true });
-  const path = join(stateDir, "settings.json");
-  const savePort = async (port: number) => {
-    const temp = `${path}.${randomUUID()}`;
-    try {
-      await writeFile(temp, JSON.stringify({ host: LOOPBACK, port, token }), { mode: 0o600, flag: "wx" });
-      await rename(temp, path);
-    } finally {
-      await rm(temp, { force: true });
-    }
-  };
-  // pi-ahp validates its settings file before reading CLI flags. Zero is valid
-  // only as a CLI override; it never binds the placeholder port.
+  const savePort = (port: number) =>
+    writeFileAtomic(join(stateDir, "settings.json"), JSON.stringify({ host: LOOPBACK, port, token }));
+  // pi-ahp reads the token from here, which keeps it out of the command line. It rejects port 0 in this file,
+  // so `--port` carries the real one.
   await savePort(port || 1);
   signal.throwIfAborted();
   const child = spawn(
     node,
     ["--import", pathToFileURL(preload).href, cli, "--host", LOOPBACK, "--port", String(port)],
     {
-      cwd: directory,
+      cwd: folder,
       env: {
         ...runtimeEnv(node),
         PI_AHP_DIR: stateDir,
         PI_VSCODE_HISTORY: history,
-        PI_CODING_AGENT_DIR: agentDirectory,
+        PI_CODING_AGENT_DIR: profileDirectory,
         [BROKER_ENV]: credentials ? "1" : undefined,
-        PI_VSCODE_LEASE: lease?.directory,
-        PI_VSCODE_GENERATION: lease?.generation,
-        PI_VSCODE_REMOTE: remote ? "1" : undefined,
+        PI_VSCODE_REMOTE: options.remote ? "1" : undefined,
       },
-      detached: Boolean(lease),
-      stdio: [lease ? "ignore" : "pipe", "ignore", "pipe"],
+      // Pi stops when stdin closes, so it never outlives the extension host that started it.
+      stdio: ["pipe", "ignore", "pipe"],
       windowsHide: true,
     },
   );
@@ -99,41 +68,34 @@ export async function startHost({
   let stopping: Promise<void> | undefined;
   const stop = () =>
     (stopping ??= (async () => {
-      if (lease) await writeFile(join(lease.directory, "stop"), "", { mode: 0o600 }).catch(() => {});
-      else child.stdin?.end();
-      const timer = setTimeout(() => {
+      child.stdin?.end();
+      const kill = setTimeout(() => {
         child.kill("SIGKILL");
         child.stderr?.destroy();
       }, 4500);
       try {
         await exit;
       } finally {
-        clearTimeout(timer);
+        clearTimeout(kill);
       }
     })());
   // Pi asks for credentials while it starts, before it listens.
   const brokered = credentials && attachBroker(stateDir, credentials, exit, signal);
   brokered?.catch(() => {});
-  let broker: BrokerConnection | undefined;
   try {
-    const boundPort = await waitForListener(child, exit, port, token, signal);
-    broker = await brokered;
-    const health = await probe(boundPort, token, signal);
-    if (fileUriKey(health.defaultDirectory) !== pathKey(directory))
+    const bound = await waitForListener(child, exit, port, token, signal);
+    const broker = await brokered;
+    const health = await probe({ port: bound, token, signal });
+    if (fileUriKey(health.defaultDirectory) !== pathKey(folder))
       throw new PiError("Pi started in a different folder. Run Pi: Restart Host.");
     if (port === 0) {
       signal.throwIfAborted();
-      await savePort(boundPort);
+      await savePort(bound);
     }
-    const detach = () => {
-      if (!lease) throw new Error("Only a leased host can be detached");
-      child.stderr?.destroy();
-      child.unref();
-    };
-    return { exit, stop, detach, health, port: boundPort, broker };
+    return { exit, stop, health, port: bound, broker };
   } catch (error) {
     void brokered?.then(
-      (connection) => connection.close(),
+      (broker) => broker.close(),
       () => {},
     );
     await stop();
@@ -172,11 +134,11 @@ async function waitForListener(
     const bound = Number(marker.exec(tail)?.[1]);
     if (validPort(bound) && (!port || bound === port)) ready.resolve(bound);
   };
-  const cancelled = Promise.withResolvers<never>();
-  const cancel = () => cancelled.reject(signal.reason);
+  const failed = Promise.withResolvers<never>();
+  const cancel = () => failed.reject(signal.reason);
   const timeout = AbortSignal.timeout(30000);
   const slow = () =>
-    cancelled.reject(
+    failed.reject(
       new PiError("Pi didn't start within 30 seconds. Check the folder and your Pi profile, then try again."),
     );
   stderr.on("data", onData);
@@ -186,7 +148,7 @@ async function waitForListener(
     signal.throwIfAborted();
     return await Promise.race([
       ready.promise,
-      cancelled.promise,
+      failed.promise,
       exit.then(() => {
         if (collision)
           throw new PortInUse(`Pi port ${port} is already in use. Run Pi: Configure Ports to choose another.`);
@@ -195,7 +157,8 @@ async function waitForListener(
     ]);
   } finally {
     stderr.off("data", onData);
-    stderr.resume(); // Drain without retaining or logging CLI output (which contains the token).
+    // Keep draining, but don't keep or log Pi's output: it contains the token.
+    stderr.resume();
     signal.removeEventListener("abort", cancel);
     timeout.removeEventListener("abort", slow);
   }

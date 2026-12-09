@@ -1,0 +1,302 @@
+// A small, stateful stand-in for the parts of the `vscode` API the extension uses.
+const fs = require("node:fs/promises");
+const path = require("node:path");
+
+class FileSystemError extends Error {
+  constructor(error) {
+    super(error.message);
+    this.code = error.code === "ENOENT" ? "FileNotFound" : error.code;
+  }
+}
+
+class Uri {
+  constructor({ scheme = "file", authority = "", path: uriPath = "", query = "", fragment = "" }) {
+    Object.assign(this, { scheme, authority, path: uriPath, query, fragment });
+  }
+  get fsPath() {
+    return this.path;
+  }
+  toString() {
+    const query = this.query ? `?${this.query}` : "";
+    const fragment = this.fragment ? `#${this.fragment}` : "";
+    return `${this.scheme}://${this.authority}${this.path}${query}${fragment}`;
+  }
+  static file(fsPath) {
+    return new Uri({ path: fsPath });
+  }
+  static parse(value) {
+    const url = new URL(value);
+    return new Uri({
+      scheme: url.protocol.slice(0, -1),
+      authority: decodeURIComponent(url.host),
+      path: decodeURIComponent(url.pathname),
+      query: url.search.slice(1),
+      fragment: url.hash.slice(1),
+    });
+  }
+  static joinPath(uri, ...parts) {
+    return new Uri({ ...uri, path: path.posix.join(uri.path, ...parts) });
+  }
+}
+
+class TabInputText {
+  constructor(uri) {
+    this.uri = uri;
+  }
+}
+class TabInputTextDiff {
+  constructor(original, modified) {
+    Object.assign(this, { original, modified });
+  }
+}
+class Range {
+  constructor(start, end) {
+    Object.assign(this, { start, end });
+  }
+}
+class WorkspaceEdit {
+  replacements = [];
+  replace(uri, range, text) {
+    this.replacements.push({ uri, range, text });
+  }
+}
+
+/** A text document backed by a real file, as VS Code opens User Settings or argv.json. */
+function textDocument(uri) {
+  let text;
+  let saved;
+  return {
+    uri,
+    isDirty: false,
+    version: 1,
+    async load() {
+      text = saved = await fs.readFile(uri.path, "utf8");
+      return this;
+    },
+    getText: () => text,
+    setText(next) {
+      text = next;
+      this.isDirty = text !== saved;
+      this.version++;
+    },
+    positionAt: (offset) => ({ offset }),
+    async save() {
+      await fs.writeFile(uri.path, text);
+      saved = text;
+      this.isDirty = false;
+      return true;
+    },
+  };
+}
+
+const unwrap =
+  (operation) =>
+  async (...args) => {
+    try {
+      return await operation(...args);
+    } catch (error) {
+      throw new FileSystemError(error);
+    }
+  };
+
+/**
+ * `desktop` is a directory standing in for VS Code's data on the person's computer: User Settings and
+ * argv.json. Commands that open those files make them the active editor.
+ */
+function fakeVscode(desktop) {
+  const disposable = { dispose() {} };
+  const state = {};
+  const status = {};
+  const tabs = [];
+  const files = {
+    "workbench.action.openApplicationSettingsJson": new Uri({
+      scheme: "vscode-userdata",
+      path: path.join(desktop, "User", "settings.json"),
+    }),
+    // Not a file: URI. Pi finds argv.json by its path alone.
+    "workbench.action.configureRuntimeArguments": new Uri({
+      scheme: "vscode-local",
+      path: path.join(desktop, ".vscode", "argv.json"),
+    }),
+  };
+  const documents = new Map();
+  const message =
+    (kind) =>
+    async (text, ...rest) => {
+      const options = typeof rest[0] === "object" && rest[0] !== null ? rest.shift() : undefined;
+      state.messages.push({ kind, text, options, actions: rest });
+      if (kind === "error") state.errors.push(text);
+      return state.answer(kind, text, options, rest);
+    };
+  const vscode = {
+    version: "1.150.0",
+    FileSystemError,
+    Uri,
+    Range,
+    WorkspaceEdit,
+    TabInputText,
+    TabInputTextDiff,
+    StatusBarAlignment: { Right: 2 },
+    ThemeColor: class {
+      constructor(id) {
+        this.id = id;
+      }
+    },
+    ConfigurationTarget: { Global: 1 },
+    CancellationTokenSource: class {
+      token = {};
+      cancel() {}
+      dispose() {}
+    },
+    QuickPickItemKind: { Separator: -1 },
+    UIKind: { Desktop: 1, Web: 2 },
+    ProgressLocation: { Notification: 15 },
+    chat: {},
+    env: {
+      uiKind: 1,
+      remoteName: undefined,
+      asExternalUri: async (uri) => uri,
+      clipboard: {
+        writeText: async (text) => void (state.clipboard = text),
+        readText: async () => state.clipboard,
+      },
+    },
+    workspace: {
+      isTrusted: true,
+      workspaceFolders: [],
+      workspaceFile: undefined,
+      fs: {
+        readFile: unwrap((uri) => fs.readFile(uri.path)),
+        writeFile: unwrap((uri, data) => fs.writeFile(uri.path, data)),
+        createDirectory: unwrap((uri) => fs.mkdir(uri.path, { recursive: true })),
+        rename: unwrap((from, to) => fs.rename(from.path, to.path)),
+        readDirectory: unwrap(async (uri) => (await fs.readdir(uri.path)).map((name) => [name, 1])),
+        stat: unwrap(async (uri) => ({ mtime: (await fs.stat(uri.path)).mtimeMs })),
+        delete: unwrap(async (uri, options) => {
+          if (options?.recursive) return fs.rm(uri.path, { recursive: true });
+          if ((await fs.stat(uri.path)).isDirectory()) return fs.rmdir(uri.path);
+          await fs.unlink(uri.path);
+        }),
+      },
+      onDidChangeWorkspaceFolders: () => disposable,
+      onDidSaveTextDocument: () => disposable,
+      onDidChangeConfiguration: (listener) => {
+        state.configurationListeners.push(listener);
+        return disposable;
+      },
+      getConfiguration: () => ({
+        get: (key) => state.settings.get(key),
+        inspect: (key) => ({ globalValue: state.settings.get(key) }),
+        update: async (key, value, target) => {
+          if (target !== vscode.ConfigurationTarget.Global) throw new Error("Only User Settings are written");
+          state.settings.set(key, value);
+        },
+      }),
+      async applyEdit(edit) {
+        for (const { uri, range, text } of edit.replacements) {
+          const document = documents.get(uri.toString());
+          if (!document) return false;
+          const before = document.getText();
+          document.setText(before.slice(0, range.start.offset) + text + before.slice(range.end.offset));
+        }
+        return true;
+      },
+    },
+    window: {
+      activeTextEditor: undefined,
+      tabGroups: {
+        get all() {
+          return [{ tabs }];
+        },
+        async close(closing) {
+          for (const tab of [closing].flat()) tabs.splice(tabs.indexOf(tab) >>> 0, 1);
+          return true;
+        },
+      },
+      createOutputChannel: () => ({ ...disposable, appendLine() {}, show() {} }),
+      createStatusBarItem: () => status,
+      showInformationMessage: message("info"),
+      showWarningMessage: message("warning"),
+      showErrorMessage: message("error"),
+      showQuickPick: (items, options) => state.pick(items, options),
+      showInputBox: (options) => state.input(options),
+      showOpenDialog: async () => undefined,
+      showTextDocument: async () => undefined,
+      withProgress: async (_options, task) =>
+        task({ report() {} }, { isCancellationRequested: false, onCancellationRequested: () => disposable }),
+      createTerminal(options) {
+        const terminal = { show() {} };
+        state.terminals.push({ ...options, terminal });
+        return terminal;
+      },
+      onDidCloseTerminal(listener) {
+        state.closeTerminal.push(listener);
+        return disposable;
+      },
+    },
+    commands: {
+      registerCommand(id, run) {
+        state.commands.set(id, run);
+        return disposable;
+      },
+      async executeCommand(id, ...args) {
+        if (id === "setContext") return void state.contexts.set(...args);
+        state.executed.push(id);
+        const uri = files[id];
+        if (!uri) return;
+        const key = uri.toString();
+        const document = documents.get(key) ?? (await textDocument(uri).load());
+        documents.set(key, document);
+        if (!tabs.some((tab) => tab.input.uri.toString() === key)) tabs.push({ input: new TabInputText(uri) });
+        vscode.window.activeTextEditor = { document };
+      },
+    },
+  };
+  function registerRemoteAgentHost(host) {
+    const entry = { ...host };
+    state.registered.push(entry);
+    return { dispose: () => state.registered.splice(state.registered.indexOf(entry) >>> 0, 1) };
+  }
+
+  /** Back to a trusted, local, empty window whose VS Code has the remote agent host API. */
+  function reset() {
+    Object.assign(state, {
+      settings: new Map(),
+      commands: new Map(),
+      executed: [],
+      contexts: new Map(),
+      messages: [],
+      errors: [],
+      registered: [],
+      terminals: [],
+      closeTerminal: [],
+      configurationListeners: [],
+      clipboard: "",
+      /** Answers a dialog or notification. By default, modal dialogs take their first action. */
+      answer: (_kind, _message, options, actions) => (options?.modal ? actions[0] : undefined),
+      pick: async () => undefined,
+      input: async () => undefined,
+    });
+    Object.assign(status, {
+      visible: false,
+      text: undefined,
+      tooltip: undefined,
+      command: undefined,
+      backgroundColor: undefined,
+      show: () => (status.visible = true),
+      hide: () => (status.visible = false),
+      dispose() {},
+    });
+    tabs.length = 0;
+    documents.clear();
+    vscode.window.activeTextEditor = undefined;
+    vscode.chat.registerRemoteAgentHost = registerRemoteAgentHost;
+    Object.assign(vscode.workspace, { isTrusted: true, workspaceFolders: [], workspaceFile: undefined });
+    Object.assign(vscode.env, { remoteName: undefined, asExternalUri: async (uri) => uri });
+  }
+  reset();
+
+  return { vscode, state, status, tabs, files, reset, run: (command) => state.commands.get(`piAgent.${command}`)() };
+}
+
+module.exports = { fakeVscode, Uri };

@@ -1,10 +1,8 @@
-import { existsSync, readFileSync, readdirSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { realpathSync, renameSync, writeFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { isAbsolute, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { PI_AGENT_NAME } from "#/ahp/protocol";
 import { BROKER_ENV, BROKER_FILE, serveBroker } from "#/host/broker";
-import { LEASE_TTL, suspendAware, WINDOW_MARKER } from "#/host/lease-policy";
 import { remoteTransport, type Transport } from "#/host/remote-uris";
 
 export { chatUsage } from "#/host/usage";
@@ -18,8 +16,6 @@ const sessionCatalogue = new URL("../pi/session-catalogue.js", cli).href;
 const output = new URL("../pi/pi-output.js", cli).href;
 const outputConsumers = new Set(["event-mapper.js", "history.js"].map((name) => new URL(name, output).href));
 const wire = JSON.stringify(import.meta.url);
-const lease = process.env.PI_VSCODE_LEASE;
-const generation = process.env.PI_VSCODE_GENERATION;
 const remote = process.env.PI_VSCODE_REMOTE === "1";
 const broker = process.env[BROKER_ENV] === "1" ? await startBroker() : undefined;
 let credentialsHooked = false;
@@ -35,33 +31,6 @@ async function startBroker() {
   return broker;
 }
 
-function owns(directory: string) {
-  try {
-    return !!generation && readFileSync(join(directory, "generation"), "utf8") === generation;
-  } catch {
-    return false;
-  }
-}
-
-function live(directory: string) {
-  try {
-    return (
-      owns(directory) &&
-      !existsSync(join(directory, "stop")) &&
-      readdirSync(directory).some((name) => {
-        if (!WINDOW_MARKER.test(name)) return false;
-        try {
-          return Date.now() - statSync(join(directory, name)).mtimeMs < LEASE_TTL;
-        } catch {
-          return false;
-        }
-      })
-    );
-  } catch {
-    return false;
-  }
-}
-
 interface HostOptions {
   sessionStorage: object;
 }
@@ -71,7 +40,7 @@ interface PiHost {
 
 const workspaceStorage = new WeakSet<object>();
 
-/** Replaces pi-ahp's profile-wide session tree, so the host only lists and resumes this workspace's chats. */
+/** Keeps this workspace's chats in its own history instead of the profile's shared session tree. */
 export function workspaceSessions(
   catalogue: (root: string) => unknown,
   sessions: { create(cwd: string, directory: string, options: { id: string }): unknown },
@@ -118,7 +87,7 @@ interface PiSdk {
   ModelRuntime: { create(options: object): Promise<unknown> };
 }
 
-/** Pi's credentials come from VS Code through the broker; Pi never reads or writes the profile's auth.json. */
+/** Pi gets its credentials from VS Code through the broker, so it never reads or writes the profile's auth.json. */
 export function managedServices(pi: PiSdk, AuthStorage: AuthStorage) {
   if (!broker) throw new Error("Pi's credential broker isn't running");
   credentialsHooked = true;
@@ -163,7 +132,7 @@ export function managedServices(pi: PiSdk, AuthStorage: AuthStorage) {
 }
 
 export async function wrapHost<T extends PiHost>(create: (options: HostOptions) => Promise<T>, options: HostOptions) {
-  // Never fall back to the profile-wide history if pi-ahp stops building its storage through the hook.
+  // If a pi-ahp update moves the code these hooks replace, refuse to start rather than use the shared history.
   if (!workspaceStorage.has(options.sessionStorage)) throw new Error("pi-ahp didn't use this workspace's Pi history");
   if (broker && !credentialsHooked) throw new Error("pi-ahp didn't use the extension's Pi credentials");
   const result = await create(options);
@@ -174,7 +143,7 @@ export async function wrapHost<T extends PiHost>(create: (options: HostOptions) 
   return result;
 }
 
-// Adapt imports in the pinned pi-ahp without patching node_modules or replacing its transport or agent loop.
+// Swaps a few of pi-ahp's modules for wrappers, so the pinned package can stay unpatched.
 registerHooks({
   resolve(specifier, context, nextResolve) {
     let source: string;
@@ -199,7 +168,7 @@ export const createAgentSessionServices = managedServices(pi, AuthStorage);`;
     } else if (context.parentURL === host && specifier === "../pi/models.js") {
       source = `import { buildAgentInfo as original } from ${JSON.stringify(models)};
 export * from ${JSON.stringify(models)};
-export const buildAgentInfo = (...args) => ({ ...original(...args), displayName: ${JSON.stringify(PI_AGENT_NAME)},
+export const buildAgentInfo = (...args) => ({ ...original(...args), displayName: "Pi",
   description: "Delegate tasks to Pi with eliasbenb/pi-vscode-agent." });`;
     } else if (specifier === "./pi-output.js" && context.parentURL && outputConsumers.has(context.parentURL)) {
       source = `import { usageOf as original } from ${JSON.stringify(output)};
@@ -216,29 +185,7 @@ function shutdown() {
   setTimeout(() => process.exit(1), 3500).unref();
 }
 
-if (lease) {
-  if (!live(lease)) process.exit(1);
-  writeFileSync(join(lease, "pid"), String(process.pid), { mode: 0o600 });
-  process.on("exit", () => {
-    if (owns(lease)) {
-      try {
-        writeFileSync(join(lease, "closed"), "", { mode: 0o600 });
-      } catch {
-        /* The lease may already have been reaped. */
-      }
-    }
-  });
-  process.stderr.on("error", () => {});
-  const mayJudge = suspendAware();
-  const watch = setInterval(() => {
-    // After a suspend, give the window's heartbeat time to refresh its marker before judging it stale.
-    if (mayJudge() && !live(lease)) {
-      clearInterval(watch);
-      shutdown();
-    }
-  }, 750);
-  watch.unref();
-} else {
-  process.stdin.resume();
-  process.stdin.on("end", shutdown);
-}
+// The extension host that started Pi holds its stdin. When that host goes away, so does Pi.
+process.stderr.on("error", () => {});
+process.stdin.resume();
+process.stdin.on("end", shutdown);

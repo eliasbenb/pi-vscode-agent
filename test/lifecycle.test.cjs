@@ -2,51 +2,35 @@ const assert = require("node:assert/strict");
 const { test } = require("node:test");
 const { HostLifecycle } = require("#/host/lifecycle");
 
-test("shutdown waits for an in-flight project lease and releases it exactly once", async () => {
+test("closing waits for an in-flight start, then unregisters and stops the host exactly once", async () => {
   const events = [];
   const pending = Promise.withResolvers();
   const lifecycle = new HostLifecycle();
-  lifecycle.unregister = async () => {
-    events.push("unregister");
-  };
   const start = lifecycle.run(async () => {
-    lifecycle.lease = await pending.promise;
+    lifecycle.host = await pending.promise;
+    lifecycle.registration = { dispose: () => events.push("unregister") };
     events.push("started");
   });
   await Promise.resolve();
-  const closing = lifecycle.close(true);
+  const closing = lifecycle.close();
   assert.equal(lifecycle.close(), closing);
-  pending.resolve({
-    release: async (forget) => {
-      events.push(`release:${forget}`);
-    },
-  });
+  pending.resolve({ stop: async () => events.push("stop") });
   await Promise.all([start, closing]);
-  assert.deepEqual(events, ["started", "release:true", "unregister"]);
+  assert.deepEqual(events, ["started", "unregister", "stop"]);
 });
 
-test("aborting a scope waits for registration, and cleanup still runs if stopping fails", async () => {
+test("closing cancels new steps, and the host still stops if unregistering fails", async () => {
   const events = [];
-  const edit = Promise.withResolvers();
   const lifecycle = new HostLifecycle();
-  lifecycle.lease = {
-    release: async () => {
-      events.push("stop");
-      throw Error("stop failed");
+  lifecycle.registration = {
+    dispose() {
+      events.push("unregister");
+      throw Error("unregister failed");
     },
   };
-  lifecycle.unregister = async () => {
-    events.push("unregister");
-  };
-  const pending = lifecycle.run(async () => {
-    await edit.promise;
-    events.push("registered");
-  });
-  await Promise.resolve();
-  const closing = assert.rejects(lifecycle.close(), /stop failed/);
+  lifecycle.host = { stop: async () => events.push("stop") };
+  const closing = assert.rejects(lifecycle.close(), /unregister failed/);
   assert.throws(() => lifecycle.run(assert.fail), { name: "AbortError" });
-  assert.deepEqual(events, []);
-  edit.resolve();
-  await Promise.all([pending, closing]);
-  assert.deepEqual(events, ["registered", "stop", "unregister"]);
+  await closing;
+  assert.deepEqual(events, ["unregister", "stop"]);
 });

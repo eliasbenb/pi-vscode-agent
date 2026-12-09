@@ -3,13 +3,12 @@ import { setTimeout as delay } from "node:timers/promises";
 import * as vscode from "vscode";
 import { isRecord, PiError } from "#/common";
 import { type CredentialSource, type HeldCredentials } from "#/host/broker";
-import { PROFILE_FILES, type ProfileFiles } from "#/host/runtime";
-import { child, DESKTOP_TTL, ifPresent, withDesktopLock } from "#/vscode/desktop-lock";
+import { PROFILE_FILES, type ProfileFiles } from "#/host/profile";
+import { child, DESKTOP_LOCK_TTL, desktopFolder, ifPresent, withDesktopLock } from "#/vscode/desktop";
 
 const SECRET = "pi.credentials";
 const REVISION = "credentials.revision";
-const LOCK = "credentials.lock";
-/** How long to wait for another window's secret write to reach this one. */
+/** How long another window's secret write can take to reach this one. */
 const PROPAGATION = 5000;
 
 type Auth = Record<string, unknown>;
@@ -33,10 +32,14 @@ function parseStored(text: string | undefined): Stored | undefined {
 }
 
 /**
- * The managed Pi profile, owned by the desktop: credentials in VS Code's secret storage, and settings and
- * models in Pi's folder next to User Settings. Every window and remote sees the same copy.
+ * The profile Pi uses unless piAgent.profileDirectory names another. Its sign-ins are in VS Code's secret storage
+ * and its settings and models in Pi's folder next to User Settings, so every window and remote shares them.
  */
 export class ManagedProfile implements CredentialSource {
+  static async open(context: vscode.ExtensionContext, interactive: boolean) {
+    return new ManagedProfile(context.secrets, await desktopFolder(context.globalState, interactive));
+  }
+
   readonly folder: vscode.Uri;
 
   constructor(
@@ -51,7 +54,7 @@ export class ManagedProfile implements CredentialSource {
     return data && Buffer.from(data).toString("utf8");
   }
 
-  /** Secret storage reaches other windows asynchronously; the revision file on disk says what's current. */
+  /** Secret storage reaches other windows late. The revision file on disk says which write is current. */
   private async current(signal: AbortSignal) {
     const expected = await this.revision();
     const deadline = Date.now() + PROPAGATION;
@@ -69,35 +72,30 @@ export class ManagedProfile implements CredentialSource {
 
   lock(signal: AbortSignal) {
     const granted = Promise.withResolvers<HeldCredentials>();
-    const done = withDesktopLock(
-      this.root,
-      signal,
-      async (tx) => {
-        const stored = await this.current(signal);
-        const decision = Promise.withResolvers<string | undefined>();
-        const release = () => decision.resolve(undefined);
-        const expiry = setTimeout(release, DESKTOP_TTL - 5000);
-        signal.addEventListener("abort", release, { once: true });
-        if (signal.aborted) release();
-        granted.resolve({
-          text: stored && JSON.stringify(stored.auth),
-          commit: async (next) => {
-            decision.resolve(next);
-            await done;
-          },
-        });
-        const next = await decision.promise;
-        clearTimeout(expiry);
-        signal.removeEventListener("abort", release);
-        if (next === undefined) return;
-        const revision = randomUUID();
-        const auth = parseAuth(next);
-        await tx.assertHeld();
-        await this.secrets.store(SECRET, JSON.stringify({ revision, auth }));
-        await vscode.workspace.fs.writeFile(child(this.root, REVISION), Buffer.from(revision, "utf8"));
-      },
-      LOCK,
-    );
+    const done = withDesktopLock(this.root, "credentials.lock", signal, async (assertHeld) => {
+      const stored = await this.current(signal);
+      const decision = Promise.withResolvers<string | undefined>();
+      const release = () => decision.resolve(undefined);
+      const expiry = setTimeout(release, DESKTOP_LOCK_TTL - 5000);
+      signal.addEventListener("abort", release, { once: true });
+      if (signal.aborted) release();
+      granted.resolve({
+        text: stored && JSON.stringify(stored.auth),
+        commit: async (next) => {
+          decision.resolve(next);
+          await done;
+        },
+      });
+      const next = await decision.promise;
+      clearTimeout(expiry);
+      signal.removeEventListener("abort", release);
+      if (next === undefined) return;
+      const revision = randomUUID();
+      const auth = parseAuth(next);
+      await assertHeld();
+      await this.secrets.store(SECRET, JSON.stringify({ revision, auth }));
+      await vscode.workspace.fs.writeFile(child(this.root, REVISION), Buffer.from(revision, "utf8"));
+    });
     done.catch((error: unknown) => granted.reject(error));
     return granted.promise;
   }
@@ -126,7 +124,7 @@ export class ManagedProfile implements CredentialSource {
     return files;
   }
 
-  /** Replace this profile's sign-ins, settings, and models with those of the Pi profile in `source`. */
+  /** Replaces this profile's sign-ins, settings and models with those of the Pi profile in `source`. */
   async copyFrom(source: vscode.Uri, signal: AbortSignal) {
     const fs = vscode.workspace.fs;
     const read = async (name: string) => {

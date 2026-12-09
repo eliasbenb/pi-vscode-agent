@@ -9,7 +9,7 @@ export const BROKER_ENV = "PI_VSCODE_CREDENTIALS";
 const MAX_LINE = 4 * 1024 * 1024;
 const CLIENT_WAIT = 30_000;
 /** A host must commit within this time, well inside the desktop lock's lifetime. */
-export const LOCK_HOLD = 20_000;
+const LOCK_HOLD = 20_000;
 
 export interface BrokerEndpoint {
   port: number;
@@ -21,7 +21,7 @@ export interface HeldCredentials {
   commit(next?: string): Promise<void>;
 }
 
-/** Where a window keeps the credentials (the extension's side of the broker). */
+/** The window's credentials, which it serves to the host. */
 export interface CredentialSource {
   read(signal: AbortSignal): Promise<string | undefined>;
   lock(signal: AbortSignal): Promise<HeldCredentials>;
@@ -90,7 +90,7 @@ class Peer {
   }
 }
 
-/** The host's side: credentials are requested from whichever VS Code window is attached. */
+/** Runs in the host, which asks the most recently attached window for credentials. */
 export async function serveBroker() {
   const secret = randomBytes(32).toString("base64url");
   const peers: Peer[] = [];
@@ -169,7 +169,7 @@ export async function readBrokerEndpoint(directory: string): Promise<BrokerEndpo
   }
 }
 
-/** The window's side: answer the host's credential requests from `source`. */
+/** Runs in the window, answering the host's credential requests from `source`. */
 export async function connectBroker(endpoint: BrokerEndpoint, source: CredentialSource, signal: AbortSignal) {
   signal.throwIfAborted();
   const socket = createConnection({ host: LOOPBACK, port: endpoint.port });

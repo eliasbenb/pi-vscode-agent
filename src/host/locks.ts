@@ -2,32 +2,54 @@ import { mkdir } from "node:fs/promises";
 import { setTimeout } from "node:timers/promises";
 import lockfile from "proper-lockfile";
 import { isRecord, PiError } from "#/common";
-import { LEASE_TTL } from "#/host/lease-policy";
 
-export async function withLock<T>(directory: string, signal: AbortSignal, work: (signal: AbortSignal) => Promise<T>) {
+/** A lock whose holder stops refreshing it for this long, say because its extension host died, is free to take. */
+const STALE = 30_000;
+
+export interface HeldLock {
+  /** Aborts if another process takes the lock over because this one stalled. */
+  lost: AbortSignal;
+  release(): Promise<void>;
+}
+
+/** Waits for `directory`'s lock, and holds it until released. `busy` is the error if the wait times out. */
+export async function holdLock(directory: string, signal: AbortSignal, busy: string): Promise<HeldLock> {
   await mkdir(directory, { recursive: true, mode: 0o700 });
   const lost = new AbortController();
-  const guarded = AbortSignal.any([signal, lost.signal]);
-  const wait = AbortSignal.any([guarded, AbortSignal.timeout(LEASE_TTL + 5000)]);
-  let release: () => Promise<void>;
+  const wait = AbortSignal.any([signal, AbortSignal.timeout(STALE + 5000)]);
   for (;;) {
-    if (signal.aborted) signal.throwIfAborted();
-    if (wait.aborted) throw new PiError("Another Pi window is using this install. Wait a moment and try again.");
+    signal.throwIfAborted();
+    if (wait.aborted) throw new PiError(busy);
     try {
-      release = await lockfile.lock(directory, {
-        stale: LEASE_TTL,
-        onCompromised: () => lost.abort(new PiError("Pi lost a storage lock. Retry the operation.")),
+      const release = await lockfile.lock(directory, {
+        stale: STALE,
+        onCompromised: () => lost.abort(new PiError("Pi lost a storage lock. Run Pi: Restart Host.")),
       });
-      break;
+      let released: Promise<void> | undefined;
+      return { lost: lost.signal, release: () => (released ??= release().catch(() => {})) };
     } catch (error) {
       if (!isRecord(error) || error.code !== "ELOCKED") throw error;
       await setTimeout(150, undefined, { signal }).catch(() => signal.throwIfAborted());
     }
   }
+}
+
+export async function withLock<T>(
+  directory: string,
+  signal: AbortSignal,
+  busy: string,
+  work: (signal: AbortSignal) => Promise<T>,
+) {
+  const lock = await holdLock(directory, signal, busy);
   try {
-    guarded.throwIfAborted();
-    return await work(guarded);
+    const held = AbortSignal.any([signal, lock.lost]);
+    held.throwIfAborted();
+    return await work(held);
   } finally {
-    await release().catch(() => {});
+    await lock.release();
   }
+}
+
+export function isLocked(directory: string) {
+  return lockfile.check(directory, { stale: STALE }).catch(() => false);
 }

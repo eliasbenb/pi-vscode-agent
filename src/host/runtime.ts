@@ -1,10 +1,11 @@
 import { execFile, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { access, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { access, mkdtemp, readdir, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { delimiter, dirname, isAbsolute, join } from "node:path";
 import { promisify } from "node:util";
 import { isRecord, PiError } from "#/common";
+import { ifExists, readJson } from "#/host/files";
 import { withLock } from "#/host/locks";
 import { closed, runtimeEnv } from "#/host/node";
 import { AHP_VERSION, PI_VERSION } from "#/host/versions";
@@ -48,38 +49,6 @@ function pathEntries() {
     .filter(isAbsolute);
 }
 
-/** A configured Pi profile on the host, or undefined for the extension's managed profile. */
-export function selectAgentDirectory(configured: string | undefined) {
-  const directory = configured?.trim();
-  if (!directory) return;
-  if (!isAbsolute(directory))
-    throw new PiError("Use an absolute path for piAgent.profileDirectory, or clear it to use the managed profile.");
-  return directory;
-}
-
-export const PROFILE_FILES = ["settings.json", "models.json"] as const;
-export type ProfileFiles = Partial<Record<(typeof PROFILE_FILES)[number], string>>;
-
-/** Mirror the desktop's copy of the managed profile's files onto this machine. */
-export async function writeManagedProfile(directory: string, files: ProfileFiles) {
-  await mkdir(directory, { recursive: true, mode: 0o700 });
-  for (const name of PROFILE_FILES) {
-    const path = join(directory, name);
-    const text = files[name];
-    if (text === undefined) {
-      await rm(path, { force: true });
-      continue;
-    }
-    const temp = `${path}.${randomUUID()}`;
-    try {
-      await writeFile(temp, text, { mode: 0o600, flag: "wx" });
-      await rename(temp, path);
-    } finally {
-      await rm(temp, { force: true });
-    }
-  }
-}
-
 function accessible(path: string, mode = constants.R_OK) {
   return access(path, mode).then(
     () => true,
@@ -87,9 +56,9 @@ function accessible(path: string, mode = constants.R_OK) {
   );
 }
 
+/** The first Node.js 24 or later on PATH. Relative PATH entries are skipped, so a project can't choose it. */
 export async function findNode(storage: string, signal?: AbortSignal) {
   const binary = process.platform === "win32" ? "node.exe" : "node";
-  // Do not let cmd.exe or a project-relative PATH entry choose our runtime.
   for (const dir of pathEntries()) {
     signal?.throwIfAborted();
     const node = join(dir, binary);
@@ -108,7 +77,7 @@ export async function findNode(storage: string, signal?: AbortSignal) {
     const { code } = await closed(child);
     signal?.throwIfAborted();
     const match = /^v(\d+)\.\d+\.\d+$/.exec(version.trim());
-    if (code === 0 && match && Number(match[1]) >= 24) return { node, version: version.trim() };
+    if (code === 0 && match && Number(match[1]) >= 24) return node;
   }
   throw new PiError("Install Node.js 24 or later with npm in this workspace's environment, then reload VS Code.");
 }
@@ -133,12 +102,8 @@ async function findNpm(node: string) {
 }
 
 async function versionAt(root: string, name: string) {
-  try {
-    const value: unknown = JSON.parse(await readFile(join(root, "node_modules", name, "package.json"), "utf8"));
-    return isRecord(value) ? value.version : undefined;
-  } catch {
-    return undefined;
-  }
+  const manifest = await readJson(join(root, "node_modules", name, "package.json"));
+  return isRecord(manifest) && typeof manifest.version === "string" ? manifest.version : undefined;
 }
 
 async function hasRuntime(root: string) {
@@ -168,15 +133,14 @@ export class Runtime {
   installed() {
     return hasRuntime(this.directory);
   }
-  /** Versions and paths read from the installed packages, not the pinned constants. */
-  async installedPackages() {
-    const [ahp, pi] = await Promise.all([
-      versionAt(this.directory, AHP_PACKAGE),
-      versionAt(this.directory, PI_PACKAGE),
-    ]);
-    const show = (name: string, version: unknown) =>
-      `${name} ${typeof version === "string" ? version : "not installed"} (${join(this.directory, "node_modules", name)})`;
-    return [show(AHP_PACKAGE, ahp), show(PI_PACKAGE, pi)];
+  /** What's actually installed, which can differ from the pinned versions. */
+  installedPackages() {
+    return Promise.all(
+      [AHP_PACKAGE, PI_PACKAGE].map(async (name) => {
+        const version = (await versionAt(this.directory, name)) ?? "not installed";
+        return `${name} ${version} (${join(this.directory, "node_modules", name)})`;
+      }),
+    );
   }
 
   async loginProviders(node: string, agentDirectory: string, signal: AbortSignal): Promise<LoginProvider[]> {
@@ -204,7 +168,8 @@ export class Runtime {
   }
 
   withInstallation<T>(signal: AbortSignal, work: (signal: AbortSignal) => Promise<T>) {
-    return withLock(join(this.storage, "installation"), signal, work);
+    const busy = "Another Pi window is using this install. Wait a moment and try again.";
+    return withLock(join(this.storage, "installation"), signal, busy, work);
   }
 
   async install(node: string, signal: AbortSignal, beforeReplace?: () => Promise<void>) {
@@ -263,13 +228,7 @@ export class Runtime {
 
   private async replace(staging: string) {
     const backup = `${this.directory}.backup-${randomUUID()}`;
-    let backedUp = false;
-    try {
-      await rename(this.directory, backup);
-      backedUp = true;
-    } catch (error) {
-      if (!isRecord(error) || error.code !== "ENOENT") throw error;
-    }
+    const backedUp = await ifExists(rename(this.directory, backup).then(() => true));
     try {
       await rename(staging, this.directory);
     } catch {
