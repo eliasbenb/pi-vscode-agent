@@ -4,6 +4,8 @@ Use [Pi](https://github.com/earendil-works/pi) in VS Code's own Chat sidebar or 
 
 This extension integrates Pi with VS Code's native Chat functionality. VS Code shows the conversation, tool calls, and session history in its usual Chat UI. [`pi-ahp`](https://github.com/Qusic/pi-ahp) connects that UI to Pi, which uses your Pi profile and runs tools where your project lives: locally, in WSL, in a Dev Container, or over Remote SSH.
 
+Each VS Code workspace gets its own Pi host and chat history, and only that workspace's window lists them. A folder, a `.code-workspace` file, and the same folder in WSL or a Dev Container are separate workspaces.
+
 |            Chat             |            Agents             |
 | :-------------------------: | :---------------------------: |
 | ![](./assets/demo-chat.gif) | ![](./assets/demo-agents.gif) |
@@ -12,37 +14,38 @@ This extension integrates Pi with VS Code's native Chat functionality. VS Code s
 <summary><strong>Feature support 👈</strong></summary>
 <br>
 
-| Feature                             | Support | Notes                                                                                                                                                               |
-| ----------------------------------- | :-----: | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Native Chat sidebar                 |   ✅    |                                                                                                                                                                     |
-| Agents window                       |   ✅    | Requires manual setup and an editor window to stay open.                                                                                                            |
-| WSL                                 |   ✅    |                                                                                                                                                                     |
-| Dev Containers                      |   ✅    |                                                                                                                                                                     |
-| Remote SSH                          |   ✅    |                                                                                                                                                                     |
-| Multiple VS Code windows            |   ✅    |                                                                                                                                                                     |
-| Streaming replies                   |   ✅    |                                                                                                                                                                     |
-| Reasoning display                   |   ✅    | When provided by the model.                                                                                                                                         |
-| Tool calls                          |   ✅    |                                                                                                                                                                     |
-| Model selection                     |   ✅    |                                                                                                                                                                     |
-| Thinking levels                     |   ✅    |                                                                                                                                                                     |
-| Provider authentication             |   ✅    | Sign in once in VS Code; every host uses it.                                                                                                                        |
-| Conversation history                |   ✅    | Kept per VS Code workspace. Chats from the Pi CLI aren't listed.                                                                                                    |
-| Session deletion                    |   🟡    | Use `Pi: Delete Session`. Native Chat deletion is disabled due to potential session loss.                                                                           |
-| Checkpoint restore                  |   🟡    | Rewinds the conversation but not file edits.                                                                                                                        |
-| Context usage                       |   ✅    |                                                                                                                                                                     |
-| Automatic compaction                |   ✅    |                                                                                                                                                                     |
-| Manual `/compact`                   |   ❌    |                                                                                                                                                                     |
-| Pi instructions                     |   ✅    | Supports `AGENTS.md`, `SYSTEM.md`, and `APPEND_SYSTEM.md`.                                                                                                          |
-| VS Code instructions                |   ❌    | Native Instructions picker and `.instructions.md` integration are unavailable.                                                                                      |
-| Skills, prompts, and slash commands |   🟡    | Pi skills (`/skill:name`) and prompt templates (`/name`) work when typed, but aren't listed in native autocomplete.                                                 |
-| Custom agent selection              |   ❌    | Pi subagents aren't exposed as selectable native Chat agents.                                                                                                       |
-| `@` file references                 |   ✅    |                                                                                                                                                                     |
-| File attachments                    |   ✅    |                                                                                                                                                                     |
-| Image attachments                   |   ✅    | Requires a vision-capable model.                                                                                                                                    |
-| Other VS Code context attachments   |   🟡    | Not all attachment types have been tested. VS Code also attaches your active editor to each message; turn that off with `chat.implicitContext.includeActiveEditor`. |
-| Per-turn file diffs                 |   ❌    |                                                                                                                                                                     |
-| Tool approvals                      |   ❌    |                                                                                                                                                                     |
-| Interactive questions               |   ❌    |                                                                                                                                                                     |
+| Feature                             | Support | Notes                                                                                                               |
+| ----------------------------------- | :-----: | ------------------------------------------------------------------------------------------------------------------- |
+| Native Chat sidebar                 |   ✅    |                                                                                                                     |
+| Agents window                       |   ✅    | Requires manual setup and an editor window to stay open.                                                            |
+| WSL                                 |   ✅    |                                                                                                                     |
+| Dev Containers                      |   ✅    |                                                                                                                     |
+| Remote SSH                          |   ✅    |                                                                                                                     |
+| Multiple VS Code windows            |   ✅    |                                                                                                                     |
+| Streaming replies                   |   ✅    |                                                                                                                     |
+| Reasoning display                   |   ✅    | When provided by the model.                                                                                         |
+| Tool calls                          |   ✅    |                                                                                                                     |
+| Model selection                     |   ✅    |                                                                                                                     |
+| Thinking levels                     |   ✅    |                                                                                                                     |
+| Provider authentication             |   ✅    |                                                                                                                     |
+| Workspace chat isolation            |   ✅    |                                                                                                                     |
+| Conversation history                |   ✅    |                                                                                                                     |
+| Session deletion                    |   🟡    | Use `Pi: Delete Session`. Native Chat deletion is disabled due to potential session loss.                           |
+| Checkpoint restore                  |   🟡    | Rewinds the conversation but not file edits.                                                                        |
+| Context usage                       |   ✅    |                                                                                                                     |
+| Automatic compaction                |   ✅    |                                                                                                                     |
+| Manual `/compact`                   |   ❌    |                                                                                                                     |
+| Pi instructions                     |   ✅    | Supports `AGENTS.md`, `SYSTEM.md`, and `APPEND_SYSTEM.md`.                                                          |
+| VS Code instructions                |   ❌    | Native Instructions picker and `.instructions.md` integration are unavailable.                                      |
+| Skills, prompts, and slash commands |   🟡    | Pi skills (`/skill:name`) and prompt templates (`/name`) work when typed, but aren't listed in native autocomplete. |
+| Custom agent selection              |   ❌    | Pi subagents aren't exposed as selectable native Chat agents.                                                       |
+| `@` file references                 |   ✅    |                                                                                                                     |
+| File attachments                    |   ✅    |                                                                                                                     |
+| Image attachments                   |   ✅    | Requires a vision-capable model.                                                                                    |
+| Other VS Code context attachments   |   🟡    | Not all attachment types have been tested.                                                                          |
+| Per-turn file diffs                 |   ❌    |                                                                                                                     |
+| Tool approvals                      |   ❌    |                                                                                                                     |
+| Interactive questions               |   ❌    |                                                                                                                     |
 
 _✅ means the feature is supported natively through direct integration with VS Code. 🟡 means the feature is either partially supported or not natively integrated. ❌ means the feature is not supported._
 
@@ -61,12 +64,15 @@ _✅ means the feature is supported natively through direct integration with VS 
 - Install from VSIX: [GitHub Releases](https://github.com/eliasbenb/pi-vscode-agent/releases).
 - Build from source: [Build locally](#build-locally).
 
+_Note: for testers (unstable), the extension is also automatically built against every commit by GitHub Actions. You can access these builds by going to the [CI Actions tab](https://github.com/eliasbenb/pi-vscode-agent/actions/workflows/ci.yml) and downloading the VSIX file from a successful run's artifacts._
+
 ### Set up Chat
 
-1. Open the project and run **Pi: Set Up Chat** from the Command Palette.
-2. Approve the managed runtime install and allow Pi to register the host in User Settings.
-3. In the Chat Sessions page, select **Pi [folder-name]** in the agent picker. The host you select determines the project, not the active editor or window.
-4. Select a model (requires [Pi setup](#set-up-pi)) and start chatting.
+1. Open the folder or workspace and run **Pi: Set Up Chat** from the Command Palette.
+2. The first time, let Pi enable the Chat API, then quit and reopen VS Code. Pi finishes setting up the workspace when its window comes back.
+3. Approve the Pi runtime installation.
+4. In the Chat Sessions page, select **Pi [workspace-name]** in the agent picker.
+5. Select a model (requires [Pi setup](#set-up-pi)) and start chatting.
 
 ### Set up Pi
 
@@ -81,7 +87,7 @@ By default, the extension manages Pi's profile for you, so you sign in once and 
 
 1. In the project window, run **Pi: Set Up Agents Window** and choose **Copy URL and Open Agents**.
 2. In the Agents window, run **Agents: Add Remote Agent Host…**, paste the URL, and use the name shown by Pi. If Agents asks for a folder, pick the project folder on that host.
-3. Keep at least one window for the project open. Agents and Chat use the same Pi host. If the address or token changes, remove the old entry in Agents and repeat setup. Agents entries are added manually and Pi does not edit them.
+3. Keep the workspace's window open. Agents and Chat use the same Pi host, so Agents lists the workspace's chats. If the address or token changes, remove the old entry in Agents and repeat setup. Agents entries are added manually and Pi does not edit them.
 
 ### Commands and settings
 
@@ -89,7 +95,7 @@ The status bar shows whether Pi is running in the window; click it for the next 
 
 | Command                      | Use it to                                                              |
 | ---------------------------- | ---------------------------------------------------------------------- |
-| **Pi: Set Up Chat**          | Install Pi and add this workspace's host to the Chat agent picker.     |
+| **Pi: Set Up Chat**          | Install Pi and add this workspace's host to its window's Chat.         |
 | **Pi: Set Up Agents Window** | Copy the URL that adds this host to the Agents window.                 |
 | **Pi: Sign In**              | Sign in to a model provider.                                           |
 | **Pi: Sign Out**             | Sign out of a provider in the managed profile.                         |
@@ -118,7 +124,7 @@ mise run setup
 mise run package
 ```
 
-Use **Extensions: Install from VSIX…** to install the resulting file.
+Use **Extensions: Install from VSIX…** to install the resulting file, then [set up Chat](#set-up-chat).
 
 ## Release
 
@@ -126,7 +132,7 @@ _This is just for me, the dev, feel free to ignore._
 
 [Release Please](https://github.com/googleapis/release-please) opens a release PR on `main` that bumps `package.json` and updates the [changelog](CHANGELOG.md) from Conventional Commits.
 
-**Prequisites:**
+**Prerequisites:**
 
 1. Enable **Allow GitHub Actions to create and approve pull requests** in the repository's Actions settings.
 2. Create a `marketplace` environment with protected branch `main`.
