@@ -1,7 +1,6 @@
 const assert = require("node:assert/strict");
 const { mkdtempSync, rmSync } = require("node:fs");
 const fs = require("node:fs/promises");
-const Module = require("node:module");
 const os = require("node:os");
 const path = require("node:path");
 const { after, afterEach, beforeEach, mock, test } = require("node:test");
@@ -9,7 +8,7 @@ const { parse } = require("jsonc-parser");
 const ahp = require("#/ahp/client");
 const runtime = require("#/host/runtime");
 const { WorkspaceHost } = require("#/host/workspace-host");
-const { fakeVscode, Uri } = require("#/test/fixtures/vscode.cjs");
+const { fakeVscode, requireWithVscode, Uri } = require("#/test/fixtures/vscode.cjs");
 
 const ID = "eliasbenb.pi-vscode-agent";
 const TOKEN = "a".repeat(43);
@@ -23,12 +22,7 @@ const DESKTOP_FOLDER = `vscode-userdata://${path.join(desktop, "User", ".pi-vsco
 
 const fake = fakeVscode(desktop);
 const { vscode, state, status, tabs, run } = fake;
-const load = Module._load;
-Module._load = function (id, ...args) {
-  return id === "vscode" ? vscode : Reflect.apply(load, this, [id, ...args]);
-};
-const extension = require("#/extension");
-Module._load = load;
+const extension = requireWithVscode(vscode, "#/extension");
 
 mock.method(runtime, "findNode", async () => process.execPath);
 mock.method(runtime.Runtime.prototype, "installed", async () => true);

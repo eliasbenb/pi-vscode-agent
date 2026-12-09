@@ -1,10 +1,10 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs/promises");
-const Module = require("node:module");
 const os = require("node:os");
 const path = require("node:path");
 const { test } = require("node:test");
 const { connectBroker, serveBroker } = require("#/host/broker");
+const { fakeVscode, requireWithVscode, Uri } = require("#/test/fixtures/vscode.cjs");
 
 function source(initial) {
   let text = initial;
@@ -65,52 +65,13 @@ test("a wrong secret gets nothing, and a lost window releases its lock", async (
   assert.equal(window.text, "{}");
 });
 
+const { vscode } = fakeVscode(os.tmpdir());
+const { ManagedProfile } = requireWithVscode(vscode, "#/vscode/managed-profile");
+
 async function desktop(t) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "pi-credentials-"));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
-  class FileSystemError extends Error {
-    constructor(error) {
-      super(error.message);
-      this.code = error.code === "ENOENT" ? "FileNotFound" : error.code;
-    }
-  }
-  const unwrap =
-    (f) =>
-    async (...args) => {
-      try {
-        return await f(...args);
-      } catch (error) {
-        throw new FileSystemError(error);
-      }
-    };
-  const uri = (fsPath) => ({ path: fsPath, toString: () => fsPath });
-  const vscode = {
-    FileSystemError,
-    Uri: { joinPath: (base, ...parts) => uri(path.join(base.path, ...parts)) },
-    workspace: {
-      fs: {
-        readFile: unwrap((target) => fs.readFile(target.path)),
-        writeFile: unwrap((target, data) => fs.writeFile(target.path, data)),
-        createDirectory: unwrap((target) => fs.mkdir(target.path, { recursive: true })),
-        rename: unwrap((from, to) => fs.rename(from.path, to.path)),
-        readDirectory: unwrap(async (target) => (await fs.readdir(target.path)).map((name) => [name, 1])),
-        stat: unwrap(async (target) => ({ mtime: (await fs.stat(target.path)).mtimeMs })),
-        delete: unwrap(async (target, options) => {
-          if (options?.recursive) return fs.rm(target.path, { recursive: true });
-          if ((await fs.stat(target.path)).isDirectory()) return fs.rmdir(target.path);
-          await fs.unlink(target.path);
-        }),
-      },
-    },
-  };
-  const load = Module._load;
-  const hook = t.mock.method(Module, "_load", function (id, ...args) {
-    return id === "vscode" ? vscode : Reflect.apply(load, this, [id, ...args]);
-  });
-  for (const id of ["#/vscode/managed-profile", "#/vscode/desktop"]) delete require.cache[require.resolve(id)];
-  const { ManagedProfile } = require("#/vscode/managed-profile");
-  hook.mock.restore();
-  // One secret store, seen by each window after a delay, as VS Code propagates it between windows.
+  // One secret store, which each window sees after a delay, as VS Code propagates it between windows.
   let stored;
   let writtenAt = 0;
   const windowSecrets = (lag) => {
@@ -126,10 +87,7 @@ async function desktop(t) {
       },
     };
   };
-  return {
-    root,
-    window: (lag = 0) => new ManagedProfile(windowSecrets(lag), uri(path.join(root, ".pi-vscode-agent"))),
-  };
+  return { window: (lag = 0) => new ManagedProfile(windowSecrets(lag), Uri.file(path.join(root, ".pi-vscode-agent"))) };
 }
 
 test("windows serialize credential changes and wait for each other's writes", async (t) => {
