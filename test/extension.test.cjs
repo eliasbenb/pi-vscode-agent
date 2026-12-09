@@ -379,6 +379,36 @@ test("Sign In puts a provider's credentials in VS Code's secret storage, not on 
   assert.deepEqual(logins, [], "a cancelled sign-in leaves no copy of the profile behind");
 });
 
+test("switching forwarding changes the address Chat uses, without restarting Pi", async () => {
+  vscode.env.remoteName = "ssh-remote";
+  vscode.env.asExternalUri = async () => Uri.parse("http://localhost:32415/");
+  vscode.workspace.workspaceFolders = [await folder("project")];
+  const window = context({ workspace: "forward" });
+  extension.activate(window);
+  await run("setUp");
+  const addresses = () => state.registered.map(({ address }) => address);
+  assert.deepEqual(addresses(), ["localhost:32415"]);
+  const forwarding = (label) => {
+    state.pick = async (items, options) =>
+      items.find((item) => item.label === (options.title === "Configure Ports" ? "Port Forwarding" : label));
+  };
+
+  forwarding("Manual");
+  state.input = async () => "40000";
+  await run("configurePorts");
+  assert.deepEqual(addresses(), ["127.0.0.1:40000"]);
+  const saved = window.stores.get("forward:pi.workspace");
+  assert.deepEqual([saved.manualListenerPort, saved.manualEditorPort], [31415, 40000]);
+
+  forwarding("Automatic");
+  await run("configurePorts");
+  assert.deepEqual(addresses(), ["localhost:32415"]);
+  assert.equal(window.stores.get("forward:pi.workspace").manualEditorPort, undefined);
+  assert.deepEqual(state.errors, []);
+  assert.equal(hosts.length, 1);
+  assert.equal(hosts[0].stopped, false);
+});
+
 test("piAgent.autoStart off leaves Pi stopped until the person starts it; a new profile offers a restart", async () => {
   vscode.workspace.workspaceFolders = [await folder("project")];
   const window = context({ workspace: "manual" });

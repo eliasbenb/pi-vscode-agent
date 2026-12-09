@@ -13,7 +13,7 @@ import { PROPOSAL } from "#/vscode/argv";
 import { pickAndDeleteSession } from "#/vscode/delete-session";
 import { FORWARDING_SETTING, type EditorEndpoint } from "#/vscode/forwarding";
 import { ManagedProfile } from "#/vscode/managed-profile";
-import { askForwardedPort, askPort, checkForwarding, editorEndpoint, type ForwardingPreference } from "#/vscode/ports";
+import { askPort, checkForwarding, editorEndpoint, type Forwarding } from "#/vscode/ports";
 import { customProfile, PROFILE_SETTING, ProfileCommands } from "#/vscode/profile";
 import {
   checkEnvironment,
@@ -322,7 +322,8 @@ class PiExtension {
     return false;
   }
 
-  private async connect(mode: ConnectMode, forwarding: ForwardingPreference = "saved", port = this.saved.listenerPort) {
+  private async connect(mode: ConnectMode, options: { port?: number; forwarding?: Forwarding } = {}) {
+    const { port = this.saved.listenerPort, forwarding } = options;
     const interactive = mode !== "restore";
     checkEnvironment();
     const identity = workspaceIdentity();
@@ -332,14 +333,6 @@ class PiExtension {
     const folder = await selectFolder(this.saved.folder, interactive);
     if (!folder) return;
     const workspace = await WorkspaceHost.open(this.runtime, identity.uri, folder.uri.fsPath);
-    const current = this.connection;
-    const currentPort = current && (port === undefined || port === current.host.port) ? current.host.port : undefined;
-    // Ask for the forward of a port Pi keeps before restarting it, so that cancelling leaves Pi running.
-    const manual =
-      forwarding === "manual" && currentPort
-        ? await askForwardedPort(currentPort, this.manualForward(currentPort), this.lifetime.signal)
-        : undefined;
-    if (forwarding === "manual" && currentPort && manual === undefined) return;
     const custom = customProfile();
     await mkdir(this.runtime.storage, { recursive: true, mode: 0o700 });
     const node = await findNode(this.runtime.storage, this.lifetime.signal);
@@ -373,12 +366,7 @@ class PiExtension {
       );
       const endpoint = await editorEndpoint(
         host.port,
-        {
-          preference: forwarding,
-          saved: this.manualForward(host.port),
-          manual: host.port === currentPort ? manual : undefined,
-          interactive,
-        },
+        { forwarding, saved: this.manualForward(host.port), interactive },
         scope.signal,
       );
       if (!endpoint) return;
@@ -562,9 +550,10 @@ class PiExtension {
     );
     if (port === undefined) return;
     if (port === running) await this.save({ listenerPort: port });
-    else await this.connect("restart", "saved", port);
+    else await this.connect("restart", { port });
   }
 
+  /** A running host keeps going: only the address Chat uses changes. */
   private async changeForwarding() {
     const choice = await vscode.window.showQuickPick(
       [
@@ -573,7 +562,21 @@ class PiExtension {
       ],
       { title: "Port Forwarding" },
     );
-    if (choice) await this.connect("restart", choice.forwarding);
+    if (!choice) return;
+    const connection = this.connection;
+    if (!connection) return this.connect("restart", { forwarding: choice.forwarding });
+    const { scope, host } = connection;
+    const endpoint = await editorEndpoint(
+      host.port,
+      { forwarding: choice.forwarding, saved: this.manualForward(host.port), interactive: true },
+      scope.signal,
+    );
+    if (!endpoint || connection !== this.connection) return;
+    const next = { ...connection, endpoint };
+    await scope.run(() => this.register(next));
+    this.connection = next;
+    this.render();
+    this.checkAgentsEntry(next);
   }
 
   private async diagnostics() {
