@@ -1,5 +1,6 @@
 // A small, stateful stand-in for the parts of the `vscode` API the extension uses.
 const fs = require("node:fs/promises");
+const Module = require("node:module");
 const path = require("node:path");
 
 class FileSystemError extends Error {
@@ -307,4 +308,17 @@ function fakeVscode(desktop) {
   return { vscode, state, status, tabs, files, reset, run: (command) => state.commands.get(`piAgent.${command}`)() };
 }
 
-module.exports = { fakeVscode, Uri };
+/** Requires `id` with `vscode` standing in for VS Code's API. */
+function requireWithVscode(vscode, id) {
+  const load = Module._load;
+  Module._load = function (request, ...args) {
+    return request === "vscode" ? vscode : Reflect.apply(load, this, [request, ...args]);
+  };
+  try {
+    return require(id);
+  } finally {
+    Module._load = load;
+  }
+}
+
+module.exports = { fakeVscode, requireWithVscode, Uri };
