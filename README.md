@@ -6,9 +6,9 @@ This extension integrates Pi with VS Code's native Chat functionality. VS Code s
 
 Each VS Code workspace gets its own Pi host and chat history, and only that workspace's window lists them. A folder, a `.code-workspace` file, and the same folder in WSL or a Dev Container are separate workspaces.
 
-|            Chat             |            Agents             |
-| :-------------------------: | :---------------------------: |
-| ![](./assets/demo-chat.gif) | ![](./assets/demo-agents.gif) |
+|                                         Chat                                         |                                         Agents                                         |
+| :----------------------------------------------------------------------------------: | :------------------------------------------------------------------------------------: |
+| ![](https://raw.githubusercontent.com/eliasbenb/pi-vscode-agent/demos/demo-chat.gif) | ![](https://raw.githubusercontent.com/eliasbenb/pi-vscode-agent/demos/demo-agents.gif) |
 
 <details>
 <summary><strong>Feature support 👈</strong></summary>

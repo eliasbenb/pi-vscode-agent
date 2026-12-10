@@ -19,6 +19,9 @@ run = "pnpm run build"
 [tasks.check]
 run = ["oxfmt --check .", "oxlint --type-aware -D warnings src test", "pnpm test"]
 
+[tasks.demo]
+run = "demo/run.sh"
+
 [tasks.format]
 run = "oxfmt ."
 

@@ -1,0 +1,9 @@
+{
+  "name": "pi-vscode-agent-demo",
+  "private": true,
+  "description": "Records the README demo GIFs in a real VS Code instance.",
+  "type": "module",
+  "dependencies": {
+    "playwright-core": "1.65.2"
+  }
+}
