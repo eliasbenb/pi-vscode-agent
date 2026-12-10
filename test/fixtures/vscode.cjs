@@ -143,7 +143,8 @@ function fakeVscode(desktop) {
         this.id = id;
       }
     },
-    ConfigurationTarget: { Global: 1 },
+    ConfigurationTarget: { Global: 1, Workspace: 2 },
+    ViewColumn: { Active: -1 },
     CancellationTokenSource: class {
       token = {};
       cancel() {}
@@ -186,11 +187,14 @@ function fakeVscode(desktop) {
         return disposable;
       },
       getConfiguration: () => ({
-        get: (key) => state.settings.get(key),
-        inspect: (key) => ({ globalValue: state.settings.get(key) }),
+        get: (key) => state.workspaceSettings.get(key) ?? state.settings.get(key),
+        inspect: (key) => ({ globalValue: state.settings.get(key), workspaceValue: state.workspaceSettings.get(key) }),
         update: async (key, value, target) => {
-          if (target !== vscode.ConfigurationTarget.Global) throw new Error("Only User Settings are written");
-          state.settings.set(key, value);
+          const settings = target === vscode.ConfigurationTarget.Global ? state.settings : state.workspaceSettings;
+          if (value === undefined) settings.delete(key);
+          else settings.set(key, value);
+          for (const listener of state.configurationListeners)
+            listener({ affectsConfiguration: (name) => name === key });
         },
       }),
       async applyEdit(edit) {
@@ -216,6 +220,37 @@ function fakeVscode(desktop) {
       },
       createOutputChannel: () => ({ ...disposable, appendLine() {}, show() {} }),
       createStatusBarItem: () => status,
+      createWebviewPanel(_id, title, _column, options) {
+        let receive;
+        let onDispose;
+        const panel = {
+          title,
+          options,
+          visible: true,
+          reveals: 0,
+          messages: [],
+          reveal: () => ++panel.reveals,
+          dispose() {
+            if (!panel.visible) return;
+            panel.visible = false;
+            onDispose?.();
+          },
+          onDidDispose: (listener) => void (onDispose = listener),
+          onDidChangeViewState: () => disposable,
+          receive: (message) => receive(message),
+          webview: {
+            asWebviewUri: (uri) => uri,
+            cspSource: "https://fixture.invalid",
+            async postMessage(message) {
+              panel.messages.push(message);
+              return true;
+            },
+            onDidReceiveMessage: (listener) => void (receive = listener),
+          },
+        };
+        state.panels.push(panel);
+        return panel;
+      },
       showInformationMessage: message("info"),
       showWarningMessage: message("warning"),
       showErrorMessage: message("error"),
@@ -243,6 +278,7 @@ function fakeVscode(desktop) {
       async executeCommand(id, ...args) {
         if (id === "setContext") return void state.contexts.set(...args);
         state.executed.push(id);
+        if (state.commands.has(id)) return state.commands.get(id)(...args);
         const uri = files[id];
         if (!uri) return;
         const key = uri.toString();
@@ -269,6 +305,8 @@ function fakeVscode(desktop) {
   function reset() {
     Object.assign(state, {
       settings: new Map(),
+      workspaceSettings: new Map(),
+      panels: [],
       commands: new Map(),
       executed: [],
       contexts: new Map(),
@@ -276,6 +314,7 @@ function fakeVscode(desktop) {
       errors: [],
       registered: [],
       terminals: [],
+      modelCount: 1,
       closeTerminal: [],
       configurationListeners: [],
       clipboard: "",

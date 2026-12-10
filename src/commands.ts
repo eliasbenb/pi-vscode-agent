@@ -1,5 +1,6 @@
 /** Each command's id suffix and its title, which the Command Palette shows after "Pi: ". */
 export const COMMANDS = {
+  openDashboard: "Open Dashboard",
   setUp: "Set Up Chat",
   setUpAgents: "Set Up Agents Window",
   signIn: "Sign In",

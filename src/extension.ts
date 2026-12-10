@@ -5,19 +5,24 @@ import { LOOPBACK, PiError, sha256 } from "#/common";
 import { HostLifecycle } from "#/host/lifecycle";
 import { writeProfileFiles } from "#/host/profile";
 import { findNode, Runtime } from "#/host/runtime";
-import { AHP_VERSION, PI_VERSION } from "#/host/versions";
+import { RUNTIME_LABEL } from "#/host/versions";
 import { assertRuntimeIdle, forgetWorkspace, WorkspaceHost, type RunningHost } from "#/host/workspace-host";
 import { setUpAgentsWindow } from "#/vscode/agents-window";
 import { apiState, offerToEnableApi, offerToQuit } from "#/vscode/api";
 import { PROPOSAL } from "#/vscode/argv";
+import { PiDashboard } from "#/vscode/dashboard";
 import { pickAndDeleteSession } from "#/vscode/delete-session";
 import { FORWARDING_SETTING, type EditorEndpoint } from "#/vscode/forwarding";
 import { ManagedProfile } from "#/vscode/managed-profile";
 import { askPort, checkForwarding, editorEndpoint, type Forwarding } from "#/vscode/ports";
 import { customProfile, PROFILE_SETTING, ProfileCommands } from "#/vscode/profile";
+import { PiStatus, type WindowState } from "#/vscode/status";
 import {
+  AUTO_START_SETTING,
+  autoStart,
   checkEnvironment,
   checkTrust,
+  environmentLabel,
   hasFolder,
   readPreferences,
   selectFolder,
@@ -30,8 +35,6 @@ const PREFERENCES = "pi.workspace";
 const NO_PROMPT = "pi.noSetupPrompt";
 /** The workspace whose setup enabled the API. It finishes setting up once VS Code restarts. */
 const RESUME_SETUP = "pi.resumeSetup";
-const AUTO_START_SETTING = "piAgent.autoStart";
-const RUNTIME_LABEL = `pi-ahp ${AHP_VERSION} / Pi ${PI_VERSION}`;
 const API_DISABLED = `Pi can't join Chat until VS Code enables its ${PROPOSAL} API for Pi.`;
 const LOG_LINES = 200;
 
@@ -52,10 +55,6 @@ interface Connection {
 /** Tokens and secrets are 43 base64url characters. */
 const redact = (text: string) => text.replace(/[A-Za-z0-9_-]{43}/g, "<redacted>");
 
-const autoStart = () => vscode.workspace.getConfiguration().get<boolean>(AUTO_START_SETTING) !== false;
-
-const environment = () => `${vscode.env.remoteName ?? "local"} (${process.platform}/${process.arch})`;
-
 class PiExtension {
   private readonly runtime: Runtime;
   private readonly profiles: ProfileCommands;
@@ -64,8 +63,8 @@ class PiExtension {
   private readonly lifetime = new AbortController();
   private readonly output = vscode.window.createOutputChannel("Pi");
   private readonly recentLog: string[] = [];
-  private readonly status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100);
-  private readonly contexts = new Map<string, boolean>();
+  private readonly status = new PiStatus();
+  private readonly dashboard: PiDashboard;
   private queue = Promise.resolve();
   private saved: Preferences;
   private scope?: HostLifecycle;
@@ -76,6 +75,7 @@ class PiExtension {
 
   constructor(private readonly context: vscode.ExtensionContext) {
     this.runtime = new Runtime(context.globalStorageUri.fsPath);
+    this.dashboard = new PiDashboard(context.extensionUri, () => this.windowState());
     this.saved = readPreferences(context.workspaceState.get(PREFERENCES));
     this.profiles = new ProfileCommands(context, this.runtime, this.lifetime.signal, {
       notify: (message) => this.commandNotice(vscode.window.showInformationMessage, message),
@@ -89,6 +89,8 @@ class PiExtension {
     this.context.subscriptions.push(
       this.output,
       this.status,
+      this.dashboard,
+      vscode.commands.registerCommand(commandId("openDashboard"), () => this.dashboard.open()),
       command("setUp", () => this.connect("setup")),
       command("setUpAgents", () => this.agentsWindow()),
       command("signIn", () => this.profiles.signIn()),
@@ -109,6 +111,7 @@ class PiExtension {
             connection.scope,
             new PiError("Pi's folder was removed. Run Pi: Restart Host to choose another one."),
           );
+        this.render();
       }),
       vscode.workspace.onDidChangeConfiguration((event) => {
         const connection = this.connection;
@@ -120,7 +123,8 @@ class PiExtension {
           }
         }
         if (connection && event.affectsConfiguration(PROFILE_SETTING)) this.onProfileChange(connection);
-        if (event.affectsConfiguration(AUTO_START_SETTING)) this.render();
+        if (event.affectsConfiguration(AUTO_START_SETTING) || event.affectsConfiguration(PROFILE_SETTING))
+          this.render();
       }),
     );
     this.render();
@@ -142,6 +146,7 @@ class PiExtension {
 
   async deactivate() {
     this.lifetime.abort();
+    this.dashboard.dispose();
     await this.profiles.dispose();
     await this.disconnect().catch(() => {});
   }
@@ -153,60 +158,31 @@ class PiExtension {
     this.render();
   }
 
-  private setContext(key: string, value: boolean) {
-    if (this.contexts.get(key) === value) return;
-    this.contexts.set(key, value);
-    void vscode.commands.executeCommand("setContext", key, value);
+  private render() {
+    this.status.render(this.windowState());
+    this.dashboard.render();
   }
 
-  /** The status bar says whether Pi is running in this window, and offers the next step. */
-  private render() {
+  private windowState(): WindowState {
     const connection = this.connection;
-    this.setContext("piAgent.connected", Boolean(connection));
-    this.setContext("piAgent.enabled", Boolean(connection || this.saved.active));
-    const status = this.status;
-    const show = (badge: string | undefined, tooltip: string, command: string | vscode.Command, warning = false) => {
-      status.text = badge ? `$(pi-logo) $(${badge})` : "$(pi-logo)";
-      status.tooltip = tooltip;
-      status.command = command;
-      status.backgroundColor = warning ? new vscode.ThemeColor("statusBarItem.warningBackground") : undefined;
-      status.show();
+    return {
+      enabled: Boolean(this.saved.active),
+      offerSetup:
+        vscode.workspace.isTrusted && this.saved.active !== false && Boolean(vscode.workspace.workspaceFolders?.length),
+      api: this.api,
+      restartPending: this.restartPending,
+      starting: this.connecting,
+      autoStart: autoStart(),
+      host: connection && {
+        name: connection.name,
+        cwd: connection.workspace.cwd,
+        models: connection.host.health.modelCount,
+        profile: connection.profile,
+        listener: `${LOOPBACK}:${connection.host.port}`,
+        endpoint: `${connection.endpoint.address} (${connection.endpoint.method})`,
+        staleAgentsLink: this.hasStaleAgentsLink(connection),
+      },
     };
-    if (connection) {
-      const models = connection.host.health.modelCount;
-      const details = [
-        `Workspace: ${connection.name}`,
-        `Folder: ${connection.workspace.cwd}`,
-        `Models: ${models}`,
-        `Profile: ${connection.profile ?? "managed by the extension"}`,
-        `Environment: ${environment()}`,
-        `Runtime: ${RUNTIME_LABEL}`,
-      ].join("\n");
-      if (models)
-        show(undefined, `Pi is running. Click for Pi commands.\n\n${details}`, {
-          title: "Pi commands",
-          command: "workbench.action.quickOpen",
-          arguments: [">Pi: "],
-        });
-      else show("warning", `Pi has no models. Click to sign in.\n\n${details}`, commandId("signIn"), true);
-    } else if (this.connecting) show("sync~spin", "Pi is starting.", commandId("showDiagnostics"));
-    else if (this.restartPending)
-      show("debug-restart", "Quit and reopen VS Code to finish enabling Pi.", commandId("setUp"), true);
-    else if (!this.saved.active) status.hide();
-    else if (this.api !== "enabled") show("warning", `${API_DISABLED} Click to enable it.`, commandId("setUp"), true);
-    else if (!autoStart())
-      show(
-        "debug-start",
-        `Pi doesn't start by itself because ${AUTO_START_SETTING} is off. Click to start it.`,
-        commandId("restartHost"),
-      );
-    else
-      show(
-        "debug-disconnect",
-        "Pi isn't running in this window. Click to restart the host.",
-        commandId("restartHost"),
-        true,
-      );
   }
 
   private enqueue(run: () => Promise<void>) {
@@ -268,7 +244,7 @@ class PiExtension {
     } catch (error) {
       return this.report(error);
     }
-    if (next !== connection.profile && this.connection === connection)
+    if (next !== connection.profile && this.connection === connection && !this.dashboard.visible)
       this.commandNotice(
         vscode.window.showInformationMessage,
         "Pi keeps using its previous profile until the host restarts. Run Pi: Restart Host to apply it.",
@@ -380,7 +356,7 @@ class PiExtension {
       this.connecting = false;
       this.render();
       this.log(
-        `Pi started in ${environment()} for ${identity.uri}: ${workspace.cwd}\nListener: ${LOOPBACK}:${host.port}; editor: ${endpoint.address} (${endpoint.method}); ${host.health.modelCount} model(s).`,
+        `Pi started in ${environmentLabel()} for ${identity.uri}: ${workspace.cwd}\nListener: ${LOOPBACK}:${host.port}; editor: ${endpoint.address} (${endpoint.method}); ${host.health.modelCount} model(s).`,
       );
       this.checkAgentsEntry(connection);
       if (interactive || host.health.modelCount === 0) this.showReady(connection);
@@ -414,9 +390,13 @@ class PiExtension {
     return this.saved.manualListenerPort === port ? this.saved.manualEditorPort : undefined;
   }
 
-  private checkAgentsEntry({ endpoint, host }: Connection) {
+  private hasStaleAgentsLink({ endpoint, host }: Connection) {
     const { agentsAddress, agentsToken } = this.saved;
-    if (agentsAddress && (agentsAddress !== endpoint.address || agentsToken !== sha256(host.token)))
+    return Boolean(agentsAddress) && (agentsAddress !== endpoint.address || agentsToken !== sha256(host.token));
+  }
+
+  private checkAgentsEntry(connection: Connection) {
+    if (this.hasStaleAgentsLink(connection))
       this.commandNotice(
         vscode.window.showWarningMessage,
         "Pi's address or token changed. Remove the old entry in Agents, then run Pi: Set Up Agents Window.",
@@ -614,7 +594,7 @@ class PiExtension {
       `Chat host: ${connection.name} at ${connection.endpoint.address} (${connection.endpoint.method}), in this window only.`,
     ];
     const summary = [
-      `Environment: VS Code ${vscode.version}, ${environment()}, trusted: ${vscode.workspace.isTrusted}.`,
+      `Environment: VS Code ${vscode.version}, ${environmentLabel()}, trusted: ${vscode.workspace.isTrusted}.`,
       `Chat API (${PROPOSAL}): ${api}.`,
       `Workspace: ${identity}`,
       `Managed runtime: ${installed ? RUNTIME_LABEL : "not installed or doesn't match"}. Storage: ${this.runtime.storage}`,

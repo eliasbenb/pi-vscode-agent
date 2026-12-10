@@ -39,7 +39,7 @@ mock.method(WorkspaceHost.prototype, "start", async function (options) {
     stopped: false,
     port: options.port ?? 31415,
     token: TOKEN,
-    health: { modelCount: 1 },
+    health: { modelCount: state.modelCount },
     stop: async () => void (host.stopped = true),
   };
   hosts.push(host);
@@ -72,6 +72,7 @@ function context({ api = "enabled", stores = new Map(), workspace = `workspace-$
     subscriptions: [],
     // The extension's storage on the machine the workspace is on.
     globalStorageUri: Uri.file(path.join(root, machine)),
+    extensionUri: Uri.file(path.resolve(__dirname, "..")),
     globalState: memento(stores, "global:"),
     workspaceState: memento(stores, `${workspace}:`),
     secrets: {
@@ -113,7 +114,8 @@ test("without the proposed API, Set Up Chat lists Pi in argv.json, asks to quit 
   const stores = new Map();
   extension.activate(context({ api: "disabled", stores, workspace: "first" }));
   assert.equal(state.messages[0].text, "Use Pi in Chat?");
-  assert.equal(status.visible, false);
+  assert.equal(status.visible, true);
+  assert.equal(status.command, "piAgent.openDashboard");
 
   await run("setUp");
   assert.deepEqual(modals(), ["Let Pi add itself to Chat?", "Quit VS Code to finish enabling Pi."]);
@@ -225,6 +227,84 @@ test("Set Up Chat starts the workspace's host and adds it to this window's Chat 
   assert.deepEqual(state.errors, []);
   assert(state.messages.slice(shown).every(({ options }) => !options?.modal));
   assert.equal(state.executed.filter((id) => id === "workbench.action.openApplicationSettingsJson").length, 1);
+});
+
+test("the status item opens one dashboard, with live status and the existing commands", async () => {
+  vscode.workspace.workspaceFolders = [await folder("dashboard")];
+  extension.activate(context());
+  assert.deepEqual(state.panels, []);
+  await vscode.commands.executeCommand(status.command);
+  const [panel] = state.panels;
+  assert.equal(panel.title, "Pi Dashboard");
+  assert.equal(panel.options.enableScripts, true);
+  assert.deepEqual(
+    panel.options.localResourceRoots.map((uri) => path.basename(uri.fsPath)),
+    ["assets"],
+  );
+  assert.match(panel.webview.html, /default-src 'none'/);
+  const [, nonce] = panel.webview.html.match(/script-src 'nonce-([^']+)'/);
+  assert(panel.webview.html.includes(`nonce="${nonce}"`));
+  await run("openDashboard");
+  assert.equal(state.panels.length, 1);
+  assert.equal(panel.reveals, 1);
+
+  panel.receive({ type: "ready" });
+  const latest = () => panel.messages.at(-1);
+  assert.equal(latest().primary.action, "setUp");
+  assert(!latest().actions.includes("deleteSession"));
+  panel.receive({ type: "action", action: "workbench.action.quit" });
+  assert(latest().feedback.error);
+  assert(!state.executed.includes("workbench.action.quit"));
+
+  state.modelCount = 0;
+  panel.receive({ type: "action", action: "setUp" });
+  await until(() => latest().primary?.action === "signIn" && !latest().busy);
+  assert.equal(latest().label, "Sign-in needed");
+  assert(panel.messages.some(({ label }) => label === "Starting"));
+  assert(latest().actions.includes("deleteSession"));
+  assert(!JSON.stringify(panel.messages).includes(TOKEN));
+  state.modelCount = 2;
+  panel.receive({ type: "action", action: "restartHost" });
+  await until(() => latest().primary?.action === "openChat" && !latest().busy);
+  assert.equal(latest().label, "Running");
+  panel.dispose();
+  await run("openDashboard");
+  assert.equal(state.panels.length, 2);
+});
+
+test("inline settings use the right scopes, validate paths, and report when a restart is needed", async () => {
+  vscode.workspace.workspaceFolders = [await folder("settings")];
+  state.settings.set("piAgent.autoStart", false);
+  extension.activate(context());
+  await run("setUp");
+  await run("openDashboard");
+  const [panel] = state.panels;
+  panel.receive({ type: "ready" });
+  const latest = () => panel.messages.at(-1);
+  assert.equal(latest().autoStart, "inherit");
+  assert.equal(latest().inheritedAutoStart, false);
+  panel.receive({ type: "autoStart", value: "on" });
+  await until(() => latest().autoStart === "on" && !latest().busy);
+  assert.equal(state.workspaceSettings.get("piAgent.autoStart"), true);
+  assert.equal(state.settings.get("piAgent.autoStart"), false);
+  panel.receive({ type: "autoStart", value: "inherit" });
+  await until(() => latest().autoStart === "inherit" && !latest().busy);
+  assert(!state.workspaceSettings.has("piAgent.autoStart"));
+
+  panel.receive({ type: "profile", value: "relative/pi-profile" });
+  assert.match(latest().feedback.text, /absolute path/);
+  assert(!state.settings.has("piAgent.profileDirectory"));
+  const custom = path.join(root, "custom-pi-profile");
+  panel.receive({ type: "profile", value: ` ${custom} ` });
+  await until(() => latest().profile === custom && !latest().busy);
+  assert.equal(state.settings.get("piAgent.profileDirectory"), custom);
+  assert(latest().profilePending);
+  assert(!latest().actions.includes("signOut"));
+  assert(!state.messages.some(({ text }) => text.includes("previous profile until the host restarts")));
+  panel.receive({ type: "profile", value: "" });
+  await until(() => latest().profile === "" && !latest().busy);
+  assert.equal(latest().profilePending, false);
+  assert.equal(hosts.length, 1);
 });
 
 test("every workspace is its own: a folder, its .code-workspace, the same path in a container", async () => {

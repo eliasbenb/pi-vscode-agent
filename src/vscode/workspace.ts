@@ -2,6 +2,10 @@ import { posix } from "node:path";
 import * as vscode from "vscode";
 import { isRecord, parseLoopback, PiError, validPort } from "#/common";
 
+export const AUTO_START_SETTING = "piAgent.autoStart";
+export const autoStart = () => vscode.workspace.getConfiguration().get<boolean>(AUTO_START_SETTING) !== false;
+export const environmentLabel = () => `${vscode.env.remoteName ?? "local"} (${process.platform}/${process.arch})`;
+
 /** This workspace's Pi settings, kept in VS Code's storage for the workspace. */
 export interface Preferences {
   /** Pi starts when the workspace opens. */

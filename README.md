@@ -68,7 +68,7 @@ _Note: for testers (unstable), the extension is also automatically built against
 
 ### Set up Chat
 
-1. Open the folder or workspace and run **Pi: Set Up Chat** from the Command Palette.
+1. Open the folder or workspace, click the Pi icon in the status bar, and choose **Set Up Chat**.
 2. The first time, let Pi enable the Chat API, then quit and reopen VS Code. Pi finishes setting up the workspace when its window comes back.
 3. Approve the Pi runtime installation.
 4. In the Chat Sessions page, select **Pi [workspace-name]** in the agent picker.
@@ -91,10 +91,11 @@ By default, the extension manages Pi's profile for you, so you sign in once and 
 
 ### Commands and settings
 
-The status bar shows whether Pi is running in the window; click it for the next step or the list of Pi commands.
+Click the Pi icon in the status bar, or run **Pi: Open Dashboard**, to see host status, edit settings, and run Pi commands in one tab.
 
 | Command                      | Use it to                                                              |
 | ---------------------------- | ---------------------------------------------------------------------- |
+| **Pi: Open Dashboard**       | See host status, change settings, and run Pi commands.                 |
 | **Pi: Set Up Chat**          | Install Pi and add this workspace's host to its window's Chat.         |
 | **Pi: Set Up Agents Window** | Copy the URL that adds this host to the Agents window.                 |
 | **Pi: Sign In**              | Sign in to a model provider.                                           |

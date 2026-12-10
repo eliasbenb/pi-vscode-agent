@@ -60,7 +60,7 @@
         "piAgent.autoStart": {
           "type": "boolean",
           "default": true,
-          "markdownDescription": "Start Pi when you open a workspace that already uses it. Turn this off on slow or metered remotes, then start Pi from the status bar or [Pi: Restart Host](command:piAgent.restartHost) when you need it."
+          "markdownDescription": "Start Pi when you open a workspace that already uses it. Turn this off on slow or metered remotes, then start Pi from the [Pi dashboard](command:piAgent.openDashboard) or [Pi: Restart Host](command:piAgent.restartHost) when you need it."
         },
         "piAgent.profileDirectory": {
           "type": "string",
@@ -72,6 +72,11 @@
       }
     },
     "commands": [
+      {
+        "command": "piAgent.openDashboard",
+        "title": "Open Dashboard",
+        "category": "Pi"
+      },
       {
         "command": "piAgent.setUp",
         "title": "Set Up Chat",
