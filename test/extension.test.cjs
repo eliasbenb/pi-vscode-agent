@@ -483,6 +483,60 @@ test("switching forwarding changes the address Chat uses, without restarting Pi"
   assert.equal(hosts[0].stopped, false);
 });
 
+test("a failed replacement registration keeps the original forward and host", async () => {
+  vscode.env.remoteName = "ssh-remote";
+  vscode.env.asExternalUri = async () => Uri.parse("http://localhost:32415/");
+  vscode.workspace.workspaceFolders = [await folder("forward-failure")];
+  const window = context({ workspace: "forward-failure" });
+  extension.activate(window);
+  await run("setUp");
+  const original = vscode.chat.registerRemoteAgentHost;
+  vscode.chat.registerRemoteAgentHost = (host) => {
+    if (host.address === "127.0.0.1:40000") throw new Error("rejected replacement");
+    return original(host);
+  };
+  state.pick = async (items) => items.find(({ label }) => label === "Port Forwarding" || label === "Manual");
+  state.input = async () => "40000";
+  await run("configurePorts");
+  assert.equal(state.errors.length, 1);
+  assert.deepEqual(state.registered, [{ name: "forward-failure", address: "localhost:32415", connectionToken: TOKEN }]);
+  assert.equal(window.stores.get("forward-failure:pi.workspace").manualEditorPort, undefined);
+  assert.equal(hosts[0].stopped, false);
+});
+
+test("a forward cannot reappear if the window invalidates it while saving the new registration", async () => {
+  vscode.env.remoteName = "ssh-remote";
+  vscode.env.asExternalUri = async () => Uri.parse("http://localhost:32415/");
+  vscode.workspace.workspaceFolders = [await folder("forward-race")];
+  const window = context({ workspace: "forward-race" });
+  extension.activate(window);
+  await run("setUp");
+  const beforeSave = Promise.withResolvers();
+  const finishSave = Promise.withResolvers();
+  const update = window.workspaceState.update;
+  window.workspaceState.update = async (key, value) => {
+    if (value.manualEditorPort) {
+      beforeSave.resolve();
+      await finishSave.promise;
+    }
+    return update(key, value);
+  };
+  state.pick = async (items) => items.find(({ label }) => label === "Port Forwarding" || label === "Manual");
+  state.input = async () => "40000";
+  const changing = run("configurePorts");
+  await beforeSave.promise;
+  state.settings.set("remote.localPortHost", "allInterfaces");
+  for (const listener of state.configurationListeners)
+    listener({ affectsConfiguration: (key) => key === "remote.localPortHost" });
+  finishSave.resolve();
+  await changing;
+  await until(() => hosts[0].stopped);
+  assert.deepEqual(state.registered, []);
+  assert.equal(state.contexts.get("piAgent.connected"), false);
+  assert.equal(state.errors.length, 1);
+  assert.match(state.errors[0], /Keep Pi's port private/);
+});
+
 test("piAgent.autoStart off leaves Pi stopped until the person starts it; a new profile offers a restart", async () => {
   vscode.workspace.workspaceFolders = [await folder("project")];
   const window = context({ workspace: "manual" });

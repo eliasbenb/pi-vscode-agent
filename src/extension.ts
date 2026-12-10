@@ -1,4 +1,4 @@
-import { mkdir, realpath } from "node:fs/promises";
+import { mkdir } from "node:fs/promises";
 import * as vscode from "vscode";
 import { COMMANDS, commandId, mentionedCommands, type Command } from "#/commands";
 import { LOOPBACK, PiError, sha256 } from "#/common";
@@ -18,6 +18,7 @@ import { askPort, checkForwarding, editorEndpoint, type Forwarding } from "#/vsc
 import { customProfile, PROFILE_SETTING, ProfileCommands } from "#/vscode/profile";
 import { PiStatus, type WindowState } from "#/vscode/status";
 import {
+  assertWorkspaceFolder,
   AUTO_START_SETTING,
   autoStart,
   checkEnvironment,
@@ -45,7 +46,7 @@ interface Connection {
   workspace: WorkspaceHost;
   /** The workspace's name, which Chat shows in brackets after Pi. */
   name: string;
-  folder: vscode.WorkspaceFolder;
+  folder: vscode.Uri;
   host: RunningHost;
   /** The custom profile the host started with, if any. */
   profile: string | undefined;
@@ -114,12 +115,12 @@ class PiExtension {
         this.render();
       }),
       vscode.workspace.onDidChangeConfiguration((event) => {
-        const connection = this.connection;
-        if (connection && event.affectsConfiguration(FORWARDING_SETTING)) {
+        const { connection, scope } = this;
+        if (scope && event.affectsConfiguration(FORWARDING_SETTING)) {
           try {
             checkForwarding();
           } catch (error) {
-            this.invalidate(connection.scope, error);
+            this.invalidate(scope, error);
           }
         }
         if (connection && event.affectsConfiguration(PROFILE_SETTING)) this.onProfileChange(connection);
@@ -298,25 +299,32 @@ class PiExtension {
     return false;
   }
 
-  private async connect(mode: ConnectMode, options: { port?: number; forwarding?: Forwarding } = {}) {
-    const { port = this.saved.listenerPort, forwarding } = options;
-    const interactive = mode !== "restore";
+  private async connect(
+    mode: ConnectMode,
+    { port = this.saved.listenerPort, forwarding }: { port?: number; forwarding?: Forwarding } = {},
+  ) {
     checkEnvironment();
+    const interactive = mode !== "restore";
     const identity = workspaceIdentity();
     if (!(await this.requireApi(interactive, identity.uri))) return;
     checkForwarding();
     if (mode === "setup" && this.connection) return this.showReady(this.connection);
-    const folder = await selectFolder(this.saved.folder, interactive);
+    const folder = (await selectFolder(this.saved.folder, interactive))?.uri;
     if (!folder) return;
-    const workspace = await WorkspaceHost.open(this.runtime, identity.uri, folder.uri.fsPath);
+    const workspace = await WorkspaceHost.open(this.runtime, identity.uri, folder.fsPath);
+    await assertWorkspaceFolder(folder, workspace.cwd);
     const custom = customProfile();
+    const reinstall = mode === "update";
+    const install = reinstall || !(await this.runtime.installed());
     await mkdir(this.runtime.storage, { recursive: true, mode: 0o700 });
     const node = await findNode(this.runtime.storage, this.lifetime.signal);
-    const install = mode === "update" || !(await this.runtime.installed());
-    if (install && !(await this.confirmInstall(mode === "update"))) return;
+    this.lifetime.signal.throwIfAborted();
+    if (install && !(await this.confirmInstall(reinstall))) return;
     const profile = custom ?? (await ManagedProfile.open(this.context, interactive));
-    if (install && !(await this.install(node, mode === "update"))) return;
+    if (install && !(await this.install(node, reinstall))) return;
+    this.lifetime.signal.throwIfAborted();
     await this.disconnect();
+    this.lifetime.signal.throwIfAborted();
     const scope = new HostLifecycle();
     this.scope = scope;
     this.connecting = true;
@@ -326,7 +334,7 @@ class PiExtension {
         { location: vscode.ProgressLocation.Notification, title: "Connecting to Pi…" },
         () =>
           scope.run(async (signal) => {
-            await this.assertFolder(folder, workspace);
+            await assertWorkspaceFolder(folder, workspace.cwd);
             if (typeof profile !== "string")
               await writeProfileFiles(this.runtime.managedProfile, await profile.files());
             return (scope.host = await workspace.start({
@@ -347,12 +355,8 @@ class PiExtension {
       );
       if (!endpoint) return;
       const connection: Connection = { scope, workspace, name: identity.name, folder, host, profile: custom, endpoint };
-      await scope.run(async () => {
-        await this.assertFolder(folder, workspace);
-        await this.register(connection, { listenerPort: port });
-      });
-      scope.signal.throwIfAborted();
-      this.connection = connection;
+      await this.publish(connection, port);
+      if (scope.signal.aborted) return;
       this.connecting = false;
       this.render();
       this.log(
@@ -360,28 +364,51 @@ class PiExtension {
       );
       this.checkAgentsEntry(connection);
       if (interactive || host.health.modelCount === 0) this.showReady(connection);
+    } catch (error) {
+      if (!scope.signal.aborted) throw error;
     } finally {
       this.connecting = false;
       if (this.connection?.scope !== scope) await this.disconnect(scope);
     }
   }
 
-  /** Adds the host to this window's Chat, replacing its previous address. No other window lists it. */
-  private async register(connection: Connection, preferences: Preferences = {}) {
-    const { scope, host, endpoint } = connection;
-    scope.registration?.dispose();
-    scope.registration = vscode.chat.registerRemoteAgentHost({
-      name: connection.name,
-      address: endpoint.address,
-      connectionToken: host.token,
-    });
-    const manual = endpoint.method === "manual";
-    await this.save({
-      ...preferences,
-      active: true,
-      folder: connection.folder.uri.toString(),
-      manualEditorPort: manual ? endpoint.port : undefined,
-      manualListenerPort: manual ? host.port : undefined,
+  /** Updates this window's registration and connection together, even if shutdown races the save. */
+  private publish(connection: Connection, listenerPort = this.saved.listenerPort) {
+    const { scope, host, endpoint, workspace } = connection;
+    return scope.run(async (signal) => {
+      await assertWorkspaceFolder(connection.folder, workspace.cwd);
+      signal.throwIfAborted();
+      checkForwarding();
+      const current = this.connection;
+      const unchanged = current?.scope === scope && current.endpoint.address === endpoint.address;
+      // Keep the previous registration until both the new one and its saved settings are ready.
+      const next = unchanged
+        ? undefined
+        : vscode.chat.registerRemoteAgentHost({
+            name: connection.name,
+            address: endpoint.address,
+            connectionToken: host.token,
+          });
+      try {
+        const manual = endpoint.method === "manual";
+        await this.save({
+          listenerPort,
+          active: true,
+          folder: connection.folder.toString(),
+          manualEditorPort: manual ? endpoint.port : undefined,
+          manualListenerPort: manual ? host.port : undefined,
+        });
+        signal.throwIfAborted();
+      } catch (error) {
+        next?.dispose();
+        throw error;
+      }
+      if (next) {
+        const previous = scope.registration;
+        scope.registration = next;
+        previous?.dispose();
+      }
+      this.connection = connection;
     });
   }
 
@@ -401,11 +428,6 @@ class PiExtension {
         vscode.window.showWarningMessage,
         "Pi's address or token changed. Remove the old entry in Agents, then run Pi: Set Up Agents Window.",
       );
-  }
-
-  private async assertFolder(folder: vscode.WorkspaceFolder, workspace: WorkspaceHost) {
-    if (!hasFolder(folder) || (await realpath(folder.uri.fsPath).catch(() => undefined)) !== workspace.cwd)
-      throw new PiError("Pi's folder changed. Run Pi: Restart Host to choose it again.");
   }
 
   private async confirmInstall(reinstall: boolean) {
@@ -546,17 +568,19 @@ class PiExtension {
     const connection = this.connection;
     if (!connection) return this.connect("restart", { forwarding: choice.forwarding });
     const { scope, host } = connection;
-    const endpoint = await editorEndpoint(
-      host.port,
-      { forwarding: choice.forwarding, saved: this.manualForward(host.port), interactive: true },
-      scope.signal,
-    );
-    if (!endpoint || connection !== this.connection) return;
-    const next = { ...connection, endpoint };
-    await scope.run(() => this.register(next));
-    this.connection = next;
-    this.render();
-    this.checkAgentsEntry(next);
+    try {
+      const endpoint = await editorEndpoint(
+        host.port,
+        { forwarding: choice.forwarding, saved: this.manualForward(host.port), interactive: true },
+        scope.signal,
+      );
+      if (!endpoint || connection !== this.connection) return;
+      const next = { ...connection, endpoint };
+      await this.publish(next);
+      if (this.connection === next) this.checkAgentsEntry(next);
+    } catch (error) {
+      if (!scope.signal.aborted) throw error;
+    }
   }
 
   private async diagnostics() {

@@ -1,3 +1,4 @@
+import { realpath } from "node:fs/promises";
 import { posix } from "node:path";
 import * as vscode from "vscode";
 import { isRecord, parseLoopback, PiError, validPort } from "#/common";
@@ -53,9 +54,15 @@ export function workspaceIdentity() {
   return { uri: folder.uri.toString(), name: folder.name };
 }
 
-export function hasFolder(folder: vscode.WorkspaceFolder) {
-  const uri = folder.uri.toString();
+export function hasFolder(folder: vscode.Uri) {
+  const uri = folder.toString();
   return vscode.workspace.workspaceFolders?.some((current) => current.uri.toString() === uri) ?? false;
+}
+
+export async function assertWorkspaceFolder(folder: vscode.Uri, cwd: string) {
+  checkTrust();
+  if (!hasFolder(folder) || (await realpath(folder.fsPath).catch(() => undefined)) !== cwd)
+    throw new PiError("Pi's folder changed. Run Pi: Restart Host to choose it again.");
 }
 
 export function checkTrust() {
