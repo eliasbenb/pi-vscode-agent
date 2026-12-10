@@ -58,15 +58,10 @@ export async function editorEndpoint(
   checkForwarding();
   if (options.forwarding === "manual") return askForwardedPort(port, options.saved, signal);
   if (!options.forwarding && options.saved) return directEndpoint(options.saved, "manual");
-  const forwarded = await vscode.window.withProgress(
-    { location: vscode.ProgressLocation.Notification, title: "Forwarding Pi's port…" },
-    () => {
-      return resolveForwardedEndpoint(
-        port,
-        async (uri) => (await vscode.env.asExternalUri(vscode.Uri.parse(uri))).toString(),
-        signal,
-      );
-    },
+  const forwarded = await resolveForwardedEndpoint(
+    port,
+    async (uri) => (await vscode.env.asExternalUri(vscode.Uri.parse(uri))).toString(),
+    signal,
   );
   if (forwarded) return forwarded;
   if (!options.interactive)

@@ -33,10 +33,8 @@ import {
 
 const GUIDE = "https://github.com/eliasbenb/pi-vscode-agent#get-started";
 const PREFERENCES = "pi.workspace";
-const NO_PROMPT = "pi.noSetupPrompt";
 /** The workspace whose setup enabled the API. It finishes setting up once VS Code restarts. */
 const RESUME_SETUP = "pi.resumeSetup";
-const API_DISABLED = `Pi can't join Chat until VS Code enables its ${PROPOSAL} API for Pi.`;
 const LOG_LINES = 200;
 
 type ConnectMode = "setup" | "restore" | "restart" | "update";
@@ -71,6 +69,7 @@ class PiExtension {
   private scope?: HostLifecycle;
   private connection?: Connection;
   private connecting = false;
+  private hostProblem?: string;
   /** argv.json lists Pi now, but VS Code hasn't restarted to read it. */
   private restartPending = false;
 
@@ -129,20 +128,18 @@ class PiExtension {
       }),
     );
     this.render();
-    if (!vscode.workspace.workspaceFolders?.length || !vscode.workspace.isTrusted) return;
-    if (this.api === "enabled" && this.resumesSetup()) {
-      void this.context.globalState.update(RESUME_SETUP, undefined);
-      void this.enqueue(() => this.connect("setup"));
-    } else if (this.saved.active) {
-      if (this.api !== "enabled")
-        this.commandNotice(vscode.window.showWarningMessage, `${API_DISABLED} Run Pi: Set Up Chat.`);
-      else if (autoStart()) void this.enqueue(() => this.connect("restore"));
-    } else if (!this.context.globalState.get(NO_PROMPT)) {
-      this.notice(vscode.window.showInformationMessage("Use Pi in Chat?", COMMANDS.setUp, "Don't Ask Again"), {
-        [COMMANDS.setUp]: () => vscode.commands.executeCommand(commandId("setUp")),
-        "Don't Ask Again": () => this.context.globalState.update(NO_PROMPT, true),
+    this.restoreOnStartup();
+  }
+
+  private restoreOnStartup() {
+    if (this.api !== "enabled" || !vscode.workspace.isTrusted || !vscode.workspace.workspaceFolders?.length) return;
+    const resume = this.context.globalState.get<string>(RESUME_SETUP);
+    if (resume && resume === this.identityIfAny()) {
+      void this.enqueue(async () => {
+        await this.context.globalState.update(RESUME_SETUP, undefined);
+        await this.connect("setup");
       });
-    }
+    } else if (this.saved.active && autoStart()) void this.enqueue(() => this.connect("restore"), false);
   }
 
   async deactivate() {
@@ -174,6 +171,7 @@ class PiExtension {
       restartPending: this.restartPending,
       starting: this.connecting,
       autoStart: autoStart(),
+      problem: this.hostProblem,
       host: connection && {
         name: connection.name,
         cwd: connection.workspace.cwd,
@@ -186,12 +184,15 @@ class PiExtension {
     };
   }
 
-  private enqueue(run: () => Promise<void>) {
+  private enqueue(run: () => Promise<void>, notify = true) {
     this.queue = this.queue
       .then(async () => {
         if (!this.lifetime.signal.aborted) await run();
       })
-      .catch((error: unknown) => this.report(error))
+      .catch((error: unknown) => {
+        const problem = this.report(error, notify);
+        if (!notify) this.hostProblem = problem;
+      })
       .finally(() => {
         if (!this.lifetime.signal.aborted) this.render();
       });
@@ -227,14 +228,16 @@ class PiExtension {
     if (this.recentLog.length > LOG_LINES) this.recentLog.splice(0, this.recentLog.length - LOG_LINES);
   }
 
-  private report(error: unknown) {
+  private report(error: unknown, notify = true) {
     if (this.lifetime.signal.aborted) return;
     const message =
       error instanceof PiError ? error.message : "Something went wrong. Run Pi: Show Diagnostics for details.";
-    this.log(`Error: ${message}`);
+    const problem = redact(message);
+    this.log(`Error: ${problem}`);
     if (!(error instanceof PiError))
       this.log(redact(error instanceof Error ? (error.stack ?? error.message) : String(error)));
-    this.commandNotice(vscode.window.showErrorMessage, `Pi: ${message}`, ["showDiagnostics"]);
+    if (notify) this.commandNotice(vscode.window.showErrorMessage, `Pi: ${problem}`, ["showDiagnostics"]);
+    return problem;
   }
 
   /** A running host keeps the profile it started with. Restarting could end turns in progress, so ask first. */
@@ -252,10 +255,10 @@ class PiExtension {
       );
   }
 
-  private invalidate(scope: HostLifecycle, error: unknown) {
+  private invalidate(scope: HostLifecycle, error: unknown, notify = true) {
     if (this.scope !== scope || scope.signal.aborted) return;
-    this.report(error);
-    void this.disconnect(scope).catch((failure: unknown) => this.report(failure));
+    this.hostProblem = this.report(error, notify);
+    void this.disconnect(scope).catch((failure: unknown) => this.report(failure, notify));
   }
 
   private async disconnect(scope = this.scope) {
@@ -276,11 +279,6 @@ class PiExtension {
     } catch {
       return undefined;
     }
-  }
-
-  private resumesSetup() {
-    const identity = this.identityIfAny();
-    return identity !== undefined && this.context.globalState.get(RESUME_SETUP) === identity;
   }
 
   /** Whether Pi can register its host now. If not, offers to enable the API, which takes a restart of VS Code. */
@@ -308,7 +306,7 @@ class PiExtension {
     const identity = workspaceIdentity();
     if (!(await this.requireApi(interactive, identity.uri))) return;
     checkForwarding();
-    if (mode === "setup" && this.connection) return this.showReady(this.connection);
+    if (mode === "setup" && this.connection) return;
     const folder = (await selectFolder(this.saved.folder, interactive))?.uri;
     if (!folder) return;
     const workspace = await WorkspaceHost.open(this.runtime, identity.uri, folder.fsPath);
@@ -316,6 +314,8 @@ class PiExtension {
     const custom = customProfile();
     const reinstall = mode === "update";
     const install = reinstall || !(await this.runtime.installed());
+    if (install && !interactive)
+      throw new PiError("Pi's runtime isn't installed here. Run Pi: Restart Host to install it.");
     await mkdir(this.runtime.storage, { recursive: true, mode: 0o700 });
     const node = await findNode(this.runtime.storage, this.lifetime.signal);
     this.lifetime.signal.throwIfAborted();
@@ -328,26 +328,22 @@ class PiExtension {
     const scope = new HostLifecycle();
     this.scope = scope;
     this.connecting = true;
+    this.hostProblem = undefined;
     this.render();
     try {
-      const host = await vscode.window.withProgress(
-        { location: vscode.ProgressLocation.Notification, title: "Connecting to Pi…" },
-        () =>
-          scope.run(async (signal) => {
-            await assertWorkspaceFolder(folder, workspace.cwd);
-            if (typeof profile !== "string")
-              await writeProfileFiles(this.runtime.managedProfile, await profile.files());
-            return (scope.host = await workspace.start({
-              node,
-              preload: this.context.asAbsolutePath("dist/host-preload.mjs"),
-              profile,
-              port,
-              remote: Boolean(vscode.env.remoteName),
-              signal,
-              onFailure: (error) => this.invalidate(scope, error),
-            }));
-          }),
-      );
+      const host = await scope.run(async (signal) => {
+        await assertWorkspaceFolder(folder, workspace.cwd);
+        if (typeof profile !== "string") await writeProfileFiles(this.runtime.managedProfile, await profile.files());
+        return (scope.host = await workspace.start({
+          node,
+          preload: this.context.asAbsolutePath("dist/host-preload.mjs"),
+          profile,
+          port,
+          remote: Boolean(vscode.env.remoteName),
+          signal,
+          onFailure: (error) => this.invalidate(scope, error, interactive || this.connection?.scope === scope),
+        }));
+      });
       const endpoint = await editorEndpoint(
         host.port,
         { forwarding, saved: this.manualForward(host.port), interactive },
@@ -362,8 +358,8 @@ class PiExtension {
       this.log(
         `Pi started in ${environmentLabel()} for ${identity.uri}: ${workspace.cwd}\nListener: ${LOOPBACK}:${host.port}; editor: ${endpoint.address} (${endpoint.method}); ${host.health.modelCount} model(s).`,
       );
-      this.checkAgentsEntry(connection);
-      if (interactive || host.health.modelCount === 0) this.showReady(connection);
+      if (host.health.modelCount === 0) this.log("Pi has no models. Run Pi: Sign In to add a provider.");
+      this.logStaleAgentsLink(connection);
     } catch (error) {
       if (!scope.signal.aborted) throw error;
     } finally {
@@ -422,12 +418,9 @@ class PiExtension {
     return Boolean(agentsAddress) && (agentsAddress !== endpoint.address || agentsToken !== sha256(host.token));
   }
 
-  private checkAgentsEntry(connection: Connection) {
+  private logStaleAgentsLink(connection: Connection) {
     if (this.hasStaleAgentsLink(connection))
-      this.commandNotice(
-        vscode.window.showWarningMessage,
-        "Pi's address or token changed. Remove the old entry in Agents, then run Pi: Set Up Agents Window.",
-      );
+      this.log("Pi's address or token changed. Remove the old entry in Agents, then run Pi: Set Up Agents Window.");
   }
 
   private async confirmInstall(reinstall: boolean) {
@@ -470,22 +463,6 @@ class PiExtension {
         } finally {
           subscription.dispose();
         }
-      },
-    );
-  }
-
-  private showReady(connection: Connection) {
-    if (connection.host.health.modelCount === 0)
-      return this.commandNotice(vscode.window.showWarningMessage, "No models are available yet. Run Pi: Sign In.");
-    this.notice(
-      vscode.window.showInformationMessage(
-        `Select Pi [${connection.name}] in the Chat agent picker. New chats start in ${connection.workspace.cwd}.`,
-        "Open Chat",
-        COMMANDS.setUpAgents,
-      ),
-      {
-        "Open Chat": () => vscode.commands.executeCommand("workbench.action.chat.open"),
-        [COMMANDS.setUpAgents]: () => vscode.commands.executeCommand(commandId("setUpAgents")),
       },
     );
   }
@@ -577,7 +554,7 @@ class PiExtension {
       if (!endpoint || connection !== this.connection) return;
       const next = { ...connection, endpoint };
       await this.publish(next);
-      if (this.connection === next) this.checkAgentsEntry(next);
+      if (this.connection === next) this.logStaleAgentsLink(next);
     } catch (error) {
       if (!scope.signal.aborted) throw error;
     }

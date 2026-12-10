@@ -258,8 +258,10 @@ function fakeVscode(desktop) {
       showInputBox: (options) => state.input(options),
       showOpenDialog: async () => undefined,
       showTextDocument: async () => undefined,
-      withProgress: async (_options, task) =>
-        task({ report() {} }, { isCancellationRequested: false, onCancellationRequested: () => disposable }),
+      async withProgress(options, task) {
+        state.progress.push(options);
+        return task({ report() {} }, { isCancellationRequested: false, onCancellationRequested: () => disposable });
+      },
       createTerminal(options) {
         const terminal = { show() {} };
         state.terminals.push({ ...options, terminal });
@@ -317,6 +319,7 @@ function fakeVscode(desktop) {
       modelCount: 1,
       closeTerminal: [],
       configurationListeners: [],
+      progress: [],
       clipboard: "",
       /** VS Code lets the extension use the remoteAgentHost API: argv.json lists it, or the API is final. */
       proposalAllowed: true,
@@ -344,7 +347,15 @@ function fakeVscode(desktop) {
   }
   reset();
 
-  return { vscode, state, status, tabs, files, reset, run: (command) => state.commands.get(`piAgent.${command}`)() };
+  return {
+    vscode,
+    state,
+    status,
+    tabs,
+    files,
+    reset,
+    run: (command) => state.commands.get(`piAgent.${command}`)(),
+  };
 }
 
 /** Requires `id` with `vscode` standing in for VS Code's API. */

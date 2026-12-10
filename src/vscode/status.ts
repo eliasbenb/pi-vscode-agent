@@ -22,6 +22,7 @@ export interface WindowState {
   restartPending: boolean;
   starting: boolean;
   autoStart: boolean;
+  problem?: string;
   host?: RunningStatus;
 }
 
@@ -74,6 +75,14 @@ export function describeStatus(state: WindowState): StatusSummary {
       action: "setUp",
     };
   if (!state.enabled) return { label: "Not set up", detail: "Set up Pi in this workspace.", action: "setUp" };
+  if (state.problem)
+    return {
+      label: "Needs attention",
+      detail: state.problem,
+      warning: true,
+      badge: "debug-disconnect",
+      action: "restartHost",
+    };
   if (!state.autoStart)
     return {
       label: "Stopped",

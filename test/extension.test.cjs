@@ -113,7 +113,7 @@ test("without the proposed API, Set Up Chat lists Pi in argv.json, asks to quit 
   vscode.workspace.workspaceFolders = [project];
   const stores = new Map();
   extension.activate(context({ api: "disabled", stores, workspace: "first" }));
-  assert.equal(state.messages[0].text, "Use Pi in Chat?");
+  assert.deepEqual(state.messages, []);
   assert.equal(status.visible, true);
   assert.equal(status.command, "piAgent.openDashboard");
 
@@ -159,8 +159,8 @@ test("a workspace that used Pi says why Pi isn't in Chat; an old VS Code can't r
   window.stores.set("used:pi.workspace", { active: true });
   extension.activate(window);
   await settle();
-  assert.match(state.messages[0].text, /enables its remoteAgentHost API for Pi\. Run Pi: Set Up Chat\./);
-  assert.deepEqual(state.messages[0].actions, ["Set Up Chat"]);
+  assert(!state.messages.some(({ text }) => text.includes("remoteAgentHost")));
+  assert.match(status.tooltip, /enables its remoteAgentHost API for Pi/);
   assert.equal(status.text, "$(pi-logo) $(warning)");
   assert.equal(hosts.length, 0);
 
@@ -212,7 +212,9 @@ test("Set Up Chat starts the workspace's host and adds it to this window's Chat 
   await run("setUp");
   assert.equal(hosts.length, 1);
   assert.equal(state.registered.length, 1);
-  assert.match(state.messages.at(-1).text, /^Select Pi \[project\] in the Chat agent picker\./);
+  assert.match(status.tooltip, /Select Pi \[project\] in the agent picker/);
+  assert.deepEqual(state.messages, []);
+  assert.deepEqual(state.progress, []);
 
   await extension.deactivate();
   assert.deepEqual(state.registered, [], "the host leaves Chat with its window");
@@ -221,12 +223,26 @@ test("Set Up Chat starts the workspace's host and adds it to this window's Chat 
   // Reopening the workspace brings Pi back without asking anything.
   const shown = state.messages.length;
   extension.activate(window);
-  await settle();
+  await until(() => state.contexts.get("piAgent.connected"));
   assert.equal(hosts.length, 2);
   assert.equal(state.registered.length, 1);
   assert.deepEqual(state.errors, []);
-  assert(state.messages.slice(shown).every(({ options }) => !options?.modal));
+  assert.equal(state.messages.length, shown);
+  assert.deepEqual(state.progress, []);
   assert.equal(state.executed.filter((id) => id === "workbench.action.openApplicationSettingsJson").length, 1);
+});
+
+test("startup without models points to Sign In in the status bar without a toast", async () => {
+  vscode.workspace.workspaceFolders = [await folder("no-models")];
+  state.modelCount = 0;
+  const window = context({ workspace: "no-models" });
+  window.stores.set("no-models:pi.workspace", { active: true });
+  window.stores.set("global:pi.desktopFolder", DESKTOP_FOLDER);
+  extension.activate(window);
+  await until(() => state.contexts.get("piAgent.connected"));
+  assert.equal(status.command, "piAgent.openDashboard");
+  assert.match(status.tooltip, /Pi has no models/);
+  assert.deepEqual([state.messages, state.progress], [[], []]);
 });
 
 test("the status item opens one dashboard, with live status and the existing commands", async () => {
@@ -300,11 +316,23 @@ test("inline settings use the right scopes, validate paths, and report when a re
   assert.equal(state.settings.get("piAgent.profileDirectory"), custom);
   assert(latest().profilePending);
   assert(!latest().actions.includes("signOut"));
-  assert(!state.messages.some(({ text }) => text.includes("previous profile until the host restarts")));
+  assert.deepEqual(state.messages, [], "restart guidance stays in the dashboard");
   panel.receive({ type: "profile", value: "" });
   await until(() => latest().profile === "" && !latest().busy);
   assert.equal(latest().profilePending, false);
   assert.equal(hosts.length, 1);
+});
+
+test("automatic startup does not ask to reinstall a missing runtime", async (t) => {
+  vscode.workspace.workspaceFolders = [await folder("runtime-missing")];
+  const window = context({ workspace: "runtime-missing" });
+  window.stores.set("runtime-missing:pi.workspace", { active: true });
+  t.mock.method(runtime.Runtime.prototype, "installed", async () => false);
+  extension.activate(window);
+  await settle();
+  assert.deepEqual(modals(), []);
+  assert.deepEqual([hosts, state.errors, state.progress], [[], [], []]);
+  assert.match(status.tooltip, /runtime isn't installed/);
 });
 
 test("every workspace is its own: a folder, its .code-workspace, the same path in a container", async () => {
@@ -381,7 +409,9 @@ test("a remote window whose forward can't be restored stays out of Chat and stop
   window.stores.set("global:pi.desktopFolder", DESKTOP_FOLDER);
   extension.activate(window);
   await settle();
-  assert.match(state.errors.at(-1), /couldn't restore a private forward for port 31415/);
+  assert.deepEqual(state.errors, []);
+  assert.match(status.tooltip, /couldn't restore a private forward for port 31415/);
+  assert.deepEqual(state.progress, [], "automatic forwarding is quiet too");
   assert.deepEqual(state.registered, []);
   assert.equal(hosts.at(-1).stopped, true);
   assert.equal(hosts.at(-1).options.remote, true);
@@ -400,6 +430,17 @@ test("Agents gets the window's address and token; its host list stays out of Set
   assert.deepEqual(state.settings.get("settingsSync.ignoredSettings"), ["some.setting", "chat.remoteAgentHosts"]);
   assert(state.executed.includes("workbench.action.openAgentsWindow"));
   assert.equal(window.stores.get("agents:pi.workspace").agentsAddress, "127.0.0.1:31415");
+});
+
+test("a saved Agents link that no longer matches the host is flagged without a startup popup", async () => {
+  vscode.workspace.workspaceFolders = [await folder("project")];
+  const window = context({ workspace: "old-agents-link" });
+  window.stores.set("old-agents-link:pi.workspace", { active: true, agentsAddress: "127.0.0.1:32415" });
+  window.stores.set("global:pi.desktopFolder", DESKTOP_FOLDER);
+  extension.activate(window);
+  await until(() => state.contexts.get("piAgent.connected"));
+  assert.match(status.tooltip, /saved Agents link is out of date/);
+  assert.deepEqual([state.messages, state.progress], [[], []]);
 });
 
 test("Disconnect stops Pi and forgets its token, but keeps the workspace's chats", async () => {
