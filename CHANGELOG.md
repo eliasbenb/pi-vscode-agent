@@ -1,5 +1,22 @@
 # Changelog
 
+## [1.2.0](https://github.com/eliasbenb/pi-vscode-agent/compare/v1.1.0...v1.2.0) (2026-12-11)
+
+
+### Features
+
+* **auth:** share managed credentials with Pi SDK workers ([03262d7](https://github.com/eliasbenb/pi-vscode-agent/commit/03262d76a08bcc111fb82664ee0c75cff42dfb70))
+
+
+### Bug Fixes
+
+* **host:** restrict preload initialization to the main thread ([d5eb358](https://github.com/eliasbenb/pi-vscode-agent/commit/d5eb358a627231fc3e0839305d191708e13d24b7))
+
+
+### Performance Improvements
+
+* defer establish WebSocket connections until requested ([6d40abf](https://github.com/eliasbenb/pi-vscode-agent/commit/6d40abf139bc25f6a987ad3f7b302d22445d7e73))
+
 ## [1.1.0](https://github.com/eliasbenb/pi-vscode-agent/compare/v1.0.0...v1.1.0) (2026-12-11)
 
 
