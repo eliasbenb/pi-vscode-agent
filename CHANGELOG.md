@@ -1,5 +1,23 @@
 # Changelog
 
+## [1.1.0](https://github.com/eliasbenb/pi-vscode-agent/compare/v1.0.0...v1.1.0) (2026-12-11)
+
+
+### Features
+
+* **dashboard:** add an extension dashboard ([7b4c835](https://github.com/eliasbenb/pi-vscode-agent/commit/7b4c835094bc777f912b516c0fcad3007f2ae6c8))
+* **managed-node:** add managed Node.js installation and integration ([f6023bc](https://github.com/eliasbenb/pi-vscode-agent/commit/f6023bc43ef5a5494b47fbef0cb68691b901b59b))
+* **profile:** sync managed files and streamline editing ([d8d1a29](https://github.com/eliasbenb/pi-vscode-agent/commit/d8d1a29fd78d784c50f0df6678f95aee772b4ff4))
+* **tunnels:** label forwarded port tunnels with 'Pi AHP' ([ef89e9d](https://github.com/eliasbenb/pi-vscode-agent/commit/ef89e9db21114e043383faf12750472f9ad4bc6a))
+
+
+### Bug Fixes
+
+* **host:** make port forwarding safer ([d275c88](https://github.com/eliasbenb/pi-vscode-agent/commit/d275c88525315b49d84f3575055f7ed4be7c44eb))
+* **host:** quiet startup ([3cb5693](https://github.com/eliasbenb/pi-vscode-agent/commit/3cb5693fdcd0ad0839c09bdbcc80cd0b06012cf8))
+* **managed-node:** silently continue when VS Code's extension host can return no Node.js process report ([5832b5b](https://github.com/eliasbenb/pi-vscode-agent/commit/5832b5b87a9015b2e04db566ddfea7260356671e))
+* **profile:** open settings on the current host ([d8979fd](https://github.com/eliasbenb/pi-vscode-agent/commit/d8979fdc62cc9ceced85e7442019cacdea936db1))
+
 ## [1.0.0](https://github.com/eliasbenb/pi-vscode-agent/compare/v0.2.0...v1.0.0) (2026-12-09)
 
 
