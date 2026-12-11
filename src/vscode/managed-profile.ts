@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import * as vscode from "vscode";
 import { isRecord, PiError } from "#/common";
-import { type CredentialSource, type HeldCredentials } from "#/host/broker";
+import { type CredentialSource, type HeldCredentials } from "#/host/credentials/source";
 import { PROFILE_CONFIG_FILES, type ProfileConfig } from "#/host/profile";
 import { syncManagedProfile } from "#/host/profile-sync";
 import { child, DESKTOP_LOCK_TTL, desktopFolder, ifPresent, withDesktopLock } from "#/vscode/desktop";

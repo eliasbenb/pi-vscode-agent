@@ -388,6 +388,48 @@ test(
         path.join(profileDirectory, "settings.json"),
         JSON.stringify({ defaultProvider: "local", defaultModel: "local-smoke" }),
       );
+      const sdkReport = path.join(options.cwd, "sdk-credentials.json");
+      const extensionDir = path.join(profileDirectory, "extensions");
+      await mkdir(extensionDir);
+      const sdkProbe = `
+const models = await ModelRuntime.create({ allowModelNetwork: false });
+const available = (await models.getAvailable()).some(({ provider }) => provider === "local");`;
+      await writeFile(
+        path.join(extensionDir, "credential-probe.ts"),
+        `
+import { ModelRuntime } from "@earendil-works/pi-coding-agent";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { writeFile } from "node:fs/promises";
+
+let probe;
+export default function (pi) {
+  pi.on("session_start", () => probe ??= run());
+}
+
+async function run() {
+  let report;
+  try {
+    ${sdkProbe}
+    const script = ${JSON.stringify(`import { ModelRuntime } from "@earendil-works/pi-coding-agent";\n${sdkProbe}\nconsole.log(JSON.stringify(available));`)};
+    const child = spawn(process.execPath, ["--input-type=module", "--eval", script], {
+      cwd: ${JSON.stringify(runtime.directory)}, detached: true, signal: AbortSignal.timeout(10000),
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (chunk) => stdout += chunk);
+    child.stderr.on("data", (chunk) => stderr += chunk);
+    const [code] = await once(child, "close");
+    if (code !== 0) throw new Error(stderr);
+    report = { inProcess: available, childProcess: JSON.parse(stdout) };
+  } catch (error) {
+    report = { error: String(error) };
+  }
+  await writeFile(${JSON.stringify(sdkReport)}, JSON.stringify(report));
+}
+`,
+      );
       const project = options.cwd;
       const otherProject = path.join(project, "other-project");
       await mkdir(otherProject);
@@ -461,6 +503,7 @@ test(
         assert(events.some((action) => action.type === "chat/toolCallComplete"));
         assert.deepEqual(events.findLast((action) => action.type === "chat/usage")?.usage, usage);
         assert.match(model.toolResult, /read-from-selected-project/);
+        assert.deepEqual(JSON.parse(await readFile(sdkReport, "utf8")), { inProcess: true, childProcess: true });
         assert.equal(fileURLToPath(init.result.defaultDirectory), options.cwd);
         assertPiBranding(init);
         assert.equal(created.result, null);

@@ -5,7 +5,9 @@ import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { probe } from "#/ahp/client";
 import { LOOPBACK, PiError, PortInUse, validPort } from "#/common";
-import { BROKER_ENV, BROKER_FILE, connectBroker, readBrokerEndpoint, type CredentialSource } from "#/host/broker";
+import { hostBootstrapEnv } from "#/host/bootstrap";
+import { BROKER_FILE, connectBroker, readBrokerEndpoint } from "#/host/credentials/broker";
+import { type CredentialSource } from "#/host/credentials/source";
 import { writeFileAtomic } from "#/host/files";
 import { closed, runtimeEnv, type Exit } from "#/host/node";
 
@@ -46,7 +48,7 @@ export async function startHost(options: LaunchOptions) {
         PI_AHP_DIR: stateDir,
         PI_VSCODE_HISTORY: history,
         PI_CODING_AGENT_DIR: profileDirectory,
-        [BROKER_ENV]: credentials ? "1" : undefined,
+        ...hostBootstrapEnv(preload, Boolean(credentials)),
         PI_VSCODE_REMOTE: options.remote ? "1" : undefined,
       },
       // Pi stops when stdin closes, so it never outlives the extension host that started it.
@@ -57,9 +59,14 @@ export async function startHost(options: LaunchOptions) {
   child.stdin?.on("error", () => {});
   child.stderr?.on("error", () => {});
   const exit = closed(child);
+  const startup = new AbortController();
+  const starting = AbortSignal.any([signal, startup.signal]);
+  const brokered = credentials && attachBroker(stateDir, credentials, starting);
   let stopping: Promise<void> | undefined;
   const stop = () =>
     (stopping ??= (async () => {
+      startup.abort();
+      (await brokered?.catch(() => undefined))?.close();
       child.stdin?.end();
       const kill = setTimeout(() => {
         child.kill("SIGKILL");
@@ -71,33 +78,22 @@ export async function startHost(options: LaunchOptions) {
         clearTimeout(kill);
       }
     })());
-  // Pi asks for credentials while it starts, before it listens.
-  const brokered = credentials && attachBroker(stateDir, credentials, exit, signal);
-  brokered?.catch(() => {});
   try {
-    const bound = await waitForListener(child, exit, port, token, signal);
-    const broker = await brokered;
+    const [bound, broker] = await Promise.all([waitForListener(child, exit, port, token, starting), brokered]);
     const health = await probe({ port: bound, token, signal });
     return { exit, stop, health, port: bound, broker };
   } catch (error) {
-    void brokered?.then(
-      (broker) => broker.close(),
-      () => {},
-    );
     await stop();
     throw error;
   }
 }
 
-async function attachBroker(directory: string, source: CredentialSource, exit: Promise<Exit>, signal: AbortSignal) {
-  let exited = false;
-  void exit.then(() => (exited = true));
+async function attachBroker(directory: string, source: CredentialSource, signal: AbortSignal) {
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(30000)]);
   for (;;) {
-    const endpoint = await readBrokerEndpoint(directory);
-    if (endpoint) return connectBroker(endpoint, source, signal);
-    if (exited) throw new PiError("Pi stopped before it could connect. Run Pi: Restart Host.");
     deadline.throwIfAborted();
+    const endpoint = await readBrokerEndpoint(directory);
+    if (endpoint) return connectBroker(endpoint, source, deadline);
     await delay(50, undefined, { signal: deadline });
   }
 }

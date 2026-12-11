@@ -18,7 +18,7 @@
     "#/*": "./dist/test/*.js"
   },
   "scripts": {
-    "build": "tsc --noEmit && esbuild src/extension.ts --bundle --platform=node --main-fields=module,main --format=cjs --target=node22 --external:vscode --outfile=dist/extension.cjs && esbuild src/host/preload.mts --bundle --platform=node --format=esm --target=node24 --outfile=dist/host-preload.mjs",
+    "build": "tsc --noEmit && esbuild src/extension.ts --bundle --platform=node --main-fields=module,main --format=cjs --target=node22 --external:vscode --outfile=dist/extension.cjs && esbuild src/host/preload.mts --bundle --platform=node --format=esm --target=node24 --outfile=dist/host-preload.mjs && esbuild src/host/sdk-preload.cts --bundle --platform=node --format=cjs --target=node18 --outfile=dist/sdk-preload.cjs",
     "package": "vsce package --no-dependencies",
     "test": "tsc && node --test test/*.test.cjs",
     "vscode:prepublish": "pnpm run build"

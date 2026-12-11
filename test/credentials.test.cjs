@@ -1,9 +1,10 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs/promises");
+const { createServer } = require("node:net");
 const os = require("node:os");
 const path = require("node:path");
 const { test } = require("node:test");
-const { connectBroker, serveBroker } = require("#/host/broker");
+const { BROKER_FILE, connectBroker, runtimeCredentials, serveBroker } = require("#/host/credentials/broker");
 const { fakeVscode, requireWithVscode, Uri } = require("#/test/fixtures/vscode.cjs");
 
 function source(initial) {
@@ -46,12 +47,10 @@ test("the host reads and commits credentials through the window that holds the s
 test("a wrong secret gets nothing, and a lost window releases its lock", async (t) => {
   const broker = await serveBroker();
   t.after(() => broker.close());
-  const intruder = await connectBroker(
-    { ...broker.endpoint, secret: "x".repeat(43) },
-    source("{}"),
-    AbortSignal.timeout(5000),
+  await assert.rejects(
+    connectBroker({ ...broker.endpoint, secret: "x".repeat(43) }, source("{}"), AbortSignal.timeout(5000)),
+    /credential channel/,
   );
-  await intruder.closed;
   await assert.rejects(broker.read(AbortSignal.timeout(300)), { name: "TimeoutError" });
 
   const window = source("{}");
@@ -63,6 +62,86 @@ test("a wrong secret gets nothing, and a lost window releases its lock", async (
   await new Promise((resolve) => setTimeout(resolve, 50));
   assert.deepEqual(window.commits, [undefined]);
   assert.equal(window.text, "{}");
+});
+
+test("a window never serves credentials before verifying the broker", async (t) => {
+  const impostor = createServer((socket) => {
+    socket.once("data", () => socket.write(`${JSON.stringify({ id: 1, method: "read", params: {} })}\n`));
+  });
+  await new Promise((resolve) => impostor.listen(0, "127.0.0.1", resolve));
+  t.after(() => impostor.close());
+  let reads = 0;
+  const window = {
+    ...source("{}"),
+    async read() {
+      reads++;
+      return "{}";
+    },
+  };
+  await assert.rejects(
+    connectBroker({ port: impostor.address().port, secret: "x".repeat(43) }, window, AbortSignal.timeout(1000)),
+    /credential channel/,
+  );
+  assert.equal(reads, 0);
+});
+
+test("SDK runtimes share brokered reads and writes but cannot use stale or desktop capabilities", async (t) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "pi-runtime-credentials-"));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const broker = await serveBroker();
+  t.after(() => broker.close());
+  const endpoint = path.join(directory, BROKER_FILE);
+  await fs.writeFile(endpoint, JSON.stringify(broker.endpoint), { mode: 0o600 });
+  const window = source('{"example":1}');
+  const signal = AbortSignal.timeout(5000);
+  const connection = await connectBroker(broker.endpoint, window, signal);
+  t.after(() => connection.close());
+  const runtime = runtimeCredentials(directory, broker.endpoint.runtime.id);
+  const held = await runtime.lock(signal);
+  assert.equal(held.text, '{"example":1}');
+  await held.commit('{"example":2}');
+  assert.equal(await runtime.read(signal), '{"example":2}');
+  assert.deepEqual(window.commits, ['{"example":2}']);
+
+  const fail = /managed credentials are unavailable/;
+  await assert.rejects(runtimeCredentials(directory, "old-host").read(signal), fail);
+  await fs.writeFile(
+    endpoint,
+    JSON.stringify({ ...broker.endpoint, runtime: { ...broker.endpoint.runtime, secret: broker.endpoint.secret } }),
+  );
+  await assert.rejects(runtime.read(signal), fail);
+  await assert.rejects(
+    connectBroker({ ...broker.endpoint, secret: broker.endpoint.runtime.secret }, window, signal),
+    /credential channel/,
+  );
+});
+
+test("a cancelled runtime releases a credential lease that the window grants late", { timeout: 5000 }, async (t) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "pi-runtime-credentials-"));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const broker = await serveBroker();
+  t.after(() => broker.close());
+  await fs.writeFile(path.join(directory, BROKER_FILE), JSON.stringify(broker.endpoint), { mode: 0o600 });
+  const started = Promise.withResolvers();
+  const grant = Promise.withResolvers();
+  const released = Promise.withResolvers();
+  const window = {
+    read: async () => "{}",
+    async lock() {
+      started.resolve();
+      await grant.promise;
+      return { text: "{}", commit: async (next) => released.resolve(next) };
+    },
+  };
+  const connection = await connectBroker(broker.endpoint, window, AbortSignal.timeout(1000));
+  t.after(() => connection.close());
+  const cancel = new AbortController();
+  const pending = runtimeCredentials(directory, broker.endpoint.runtime.id).lock(cancel.signal);
+  await started.promise;
+  cancel.abort();
+  await assert.rejects(pending, { name: "AbortError" });
+  grant.resolve();
+  assert.equal(await released.promise, undefined);
 });
 
 const { vscode } = fakeVscode(os.tmpdir());

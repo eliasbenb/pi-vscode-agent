@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { readdir, realpath, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { isRecord, PiError, PortInUse, sha256, validPort, validToken } from "#/common";
-import { type CredentialSource } from "#/host/broker";
+import { type CredentialSource } from "#/host/credentials/source";
 import { ifExists, readJson, writeFileAtomic } from "#/host/files";
 import { holdLock, isLocked, withLock } from "#/host/locks";
 import { startHost } from "#/host/process";
@@ -62,7 +62,6 @@ export class WorkspaceHost {
       let stopping: Promise<void> | undefined;
       const stop = () =>
         (stopping ??= (async () => {
-          host.broker?.close();
           try {
             await host.stop();
           } finally {
@@ -124,7 +123,6 @@ export class WorkspaceHost {
       signal.throwIfAborted();
       return { ...host, token };
     } catch (error) {
-      host.broker?.close();
       await host.stop();
       throw error;
     }
