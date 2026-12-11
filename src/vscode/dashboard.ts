@@ -7,7 +7,7 @@ import { PROFILE_SETTING } from "#/vscode/profile";
 import { describeStatus, hostDetails, STALE_AGENTS_LINK, type WindowState } from "#/vscode/status";
 import { AUTO_START_SETTING, environmentLabel } from "#/vscode/workspace";
 
-type Feedback = { text: string; error?: boolean };
+type Feedback = { scope: "action" | "autoStart" | "profile"; text: string; error?: boolean };
 
 /** One editor tab per window. Reuse the existing commands for operations on Pi. */
 export class PiDashboard implements vscode.Disposable {
@@ -119,7 +119,7 @@ export class PiDashboard implements vscode.Disposable {
           value === "inherit" ? undefined : value === "on",
           vscode.ConfigurationTarget.Workspace,
         );
-        this.feedback = { text: "Workspace auto-start saved." };
+        this.feedback = { scope: type, text: "Workspace auto-start saved." };
       } else if (type === "profile" && state.canEditProfile) {
         if (typeof message.value !== "string") throw new PiError("Enter a profile directory.");
         await config.update(
@@ -127,7 +127,7 @@ export class PiDashboard implements vscode.Disposable {
           parseProfileDirectory(message.value) ?? "",
           vscode.ConfigurationTarget.Global,
         );
-        this.feedback = { text: "Profile directory saved." };
+        this.feedback = { scope: type, text: "Profile directory saved." };
       } else if (type === "action") {
         const action = state.actions.find((action) => action === message.action);
         if (!action) throw new PiError("That action isn't available in this window right now.");
@@ -138,6 +138,7 @@ export class PiDashboard implements vscode.Disposable {
       } else throw new PiError("That setting can't be changed in this window right now.");
     } catch (error) {
       this.feedback = {
+        scope: type,
         text:
           error instanceof PiError
             ? error.message

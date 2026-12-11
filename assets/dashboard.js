@@ -4,17 +4,18 @@ const byId = (id) => document.getElementById(id);
 const autoStart = byId("auto-start");
 const profile = byId("profile-directory");
 const save = byId("save-profile");
-const primary = byId("primary-action");
 const actions = [...document.querySelectorAll("[data-action]")];
+const actionLabels = new Map(actions.map((button) => [button, button.textContent]));
+const groups = document.querySelectorAll("[data-action-group]");
+const feedback = document.querySelectorAll("[data-feedback-for]");
 let state;
 let busy = true;
 
 function updateControls() {
-  byId("settings-fields").disabled = busy;
-  autoStart.disabled = !state?.canEditAutoStart;
-  profile.disabled = !state?.canEditProfile;
+  autoStart.disabled = busy || !state?.canEditAutoStart;
+  profile.disabled = busy || !state?.canEditProfile;
   save.disabled = profile.disabled || profile.value === state.profile;
-  for (const button of [primary, ...actions]) button.disabled = busy;
+  for (const button of actions) button.disabled = busy;
 }
 
 function send(message) {
@@ -24,7 +25,7 @@ function send(message) {
   vscode.postMessage(message);
 }
 
-for (const button of [primary, ...actions]) {
+for (const button of actions) {
   button.addEventListener("click", () => send({ type: "action", action: button.dataset.action }));
 }
 autoStart.addEventListener("change", () => send({ type: "autoStart", value: autoStart.value }));
@@ -59,24 +60,29 @@ window.addEventListener("message", ({ data }) => {
     const description = document.createElement("dd");
     term.textContent = key;
     description.textContent = value;
-    details.append(term, description);
+    const item = document.createElement("div");
+    item.append(term, description);
+    details.append(item);
   }
   setNotice("agents-warning", state.agentsWarning);
-  primary.hidden = !state.primary;
-  primary.textContent = state.primary?.label ?? "";
-  primary.dataset.action = state.primary?.action ?? "";
   for (const button of actions) {
-    button.hidden = !state.actions.includes(button.dataset.action) || button.dataset.action === state.primary?.action;
+    const action = button.dataset.action;
+    const primary = state.primary?.action === action;
+    button.hidden = !state.actions.includes(action);
+    button.classList.toggle("primary", primary);
+    const text = primary ? state.primary.label : actionLabels.get(button);
+    if (button.textContent !== text) button.textContent = text;
   }
-  for (const id of ["host-actions", "common-actions", "maintenance"]) {
-    const group = byId(id);
-    group.hidden = !group.querySelector("button:not([hidden])");
-  }
+  for (const group of groups) group.hidden = !group.querySelector("button:not([hidden])");
   autoStart.value = state.autoStart;
   byId("auto-start-inherited").textContent = `Use inherited setting (${state.inheritedAutoStart ? "on" : "off"})`;
   byId("profile-pending").hidden = !state.profilePending;
-  byId("feedback").classList.toggle("error", Boolean(state.feedback?.error));
-  setNotice("feedback", state.feedback?.text);
+  for (const notice of feedback) {
+    const message = notice.dataset.feedbackFor === state.feedback?.scope ? state.feedback : undefined;
+    notice.classList.toggle("error", Boolean(message?.error));
+    const text = message?.text ?? "";
+    if (notice.textContent !== text) notice.textContent = text;
+  }
   updateControls();
 });
 

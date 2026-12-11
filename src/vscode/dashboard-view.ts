@@ -6,8 +6,8 @@ export type DashboardAction = Exclude<Command, "openDashboard"> | "openChat" | "
 export const actionLabel = (action: DashboardAction) =>
   action === "openChat" ? "Open Chat" : action === "openSettings" ? "Open VS Code Settings" : COMMANDS[action];
 
-const button = (action: DashboardAction, style = "") =>
-  `<button type="button" class="${style}" data-action="${action}" hidden>${actionLabel(action)}</button>`;
+const button = (action: DashboardAction) =>
+  `<button type="button" data-action="${action}" hidden>${actionLabel(action)}</button>`;
 
 export function dashboardHtml(webview: vscode.Webview, assets: vscode.Uri) {
   const nonce = randomBytes(16).toString("base64url");
@@ -23,75 +23,129 @@ export function dashboardHtml(webview: vscode.Webview, assets: vscode.Uri) {
 </head>
 <body>
 <main>
-  <header class="title">
-    <img src="${asset("icon.png")}" width="36" height="36" alt="">
-    <div>
-      <h1>Pi Dashboard</h1>
-      <p id="environment" class="secondary">Loading workspace…</p>
+  <header class="page-header">
+    <div class="title">
+      <img src="${asset("icon.png")}" width="40" height="40" alt="">
+      <div>
+        <h1>Pi Dashboard</h1>
+        <p id="environment" class="secondary">Loading workspace…</p>
+      </div>
     </div>
+    ${button("openSettings")}
   </header>
+  <p class="feedback" data-feedback-for="action" role="status"></p>
 
   <section aria-labelledby="host-heading">
-    <div class="section-heading">
+    <header class="section-header">
       <h2 id="host-heading">Host status</h2>
-      <span id="status-label" role="status">Loading</span>
+      <span id="status-label" class="status" role="status">Loading</span>
+    </header>
+    <div class="row">
+      <p id="status-detail" class="secondary"></p>
+      <div class="actions" data-action-group hidden>
+        ${button("openChat")}
+        ${button("restartHost")}
+      </div>
     </div>
-    <p id="status-detail" class="secondary"></p>
+    <p id="agents-warning" class="notice warning" hidden></p>
     <dl id="host-details" hidden></dl>
-    <p id="agents-warning" class="warning" hidden></p>
-    <div class="actions" id="host-actions" hidden>
-      <button id="primary-action" type="button" class="primary" hidden></button>
-      ${button("restartHost")}
-      ${button("showDiagnostics")}
-    </div>
   </section>
 
-  <section aria-labelledby="settings-heading">
-    <div class="section-heading">
-      <h2 id="settings-heading">Settings</h2>
-      ${button("openSettings", "text-button")}
+  <section aria-labelledby="workspace-heading">
+    <header class="section-header">
+      <h2 id="workspace-heading">Workspace</h2>
+    </header>
+    <div class="row" data-action-group hidden>
+      <div>
+        <h3>VS Code integration</h3>
+        <p class="secondary">Connect Pi to Chat and Agents, or configure its ports.</p>
+      </div>
+      <div class="actions">
+        ${button("setUp")}
+        ${button("setUpAgents")}
+        ${button("configurePorts")}
+      </div>
     </div>
-    <fieldset id="settings-fields" disabled>
-      <div class="setting">
+    <div class="row">
+      <div>
         <label for="auto-start">Start Pi on open</label>
         <p id="auto-start-hint" class="secondary">For this workspace, after Pi has been set up.</p>
-        <select id="auto-start" aria-describedby="auto-start-hint">
+      </div>
+      <div class="control">
+        <select id="auto-start" aria-describedby="auto-start-hint auto-start-feedback" disabled>
           <option id="auto-start-inherited" value="inherit">Use inherited setting</option>
           <option value="on">On</option>
           <option value="off">Off</option>
         </select>
+        <p id="auto-start-feedback" class="feedback secondary" data-feedback-for="autoStart" role="status"></p>
       </div>
-      <form class="setting" id="profile-form">
-        <label for="profile-directory">Profile directory</label>
-        <p id="profile-hint" class="secondary">Use an absolute path on the machine running Pi, or leave blank for the managed profile.</p>
-        <div class="field-row">
-          <input id="profile-directory" type="text" placeholder="Managed profile" aria-describedby="profile-hint profile-pending" spellcheck="false" autocomplete="off">
-          <button id="save-profile" type="submit" disabled>Save</button>
-        </div>
-        <p id="profile-pending" class="secondary" hidden>Restart the host to apply the saved profile.</p>
-      </form>
-    </fieldset>
-    <p id="feedback" class="feedback secondary" role="status" hidden></p>
+    </div>
   </section>
 
-  <section aria-labelledby="actions-heading">
-    <h2 id="actions-heading">Actions</h2>
-    <div class="actions" id="common-actions" hidden>
-      ${button("signIn")}
-      ${button("editProfile")}
-      ${button("configurePorts")}
-      ${button("setUpAgents")}
-    </div>
-    <details id="maintenance" hidden>
-      <summary>Maintenance</summary>
+  <section aria-labelledby="profile-heading">
+    <header class="section-header">
+      <h2 id="profile-heading">Profile &amp; sign-in</h2>
+    </header>
+    <div class="row" data-action-group hidden>
+      <div>
+        <h3>Model providers</h3>
+        <p class="secondary">Manage sign-ins for the providers Pi uses.</p>
+      </div>
       <div class="actions">
-        ${button("importProfile")}
+        ${button("signIn")}
         ${button("signOut")}
-        ${button("deleteSession")}
+      </div>
+    </div>
+    <form class="row" id="profile-form">
+      <div>
+        <label for="profile-directory">Profile directory</label>
+        <p id="profile-hint" class="secondary">Use an absolute path on the machine running Pi. Leave blank for the managed profile.</p>
+      </div>
+      <div class="control">
+        <div class="field-row">
+          <input id="profile-directory" type="text" placeholder="Managed profile" aria-describedby="profile-hint profile-feedback profile-pending" spellcheck="false" autocomplete="off" disabled>
+          <button id="save-profile" type="submit" disabled>Save</button>
+        </div>
+        <p id="profile-feedback" class="feedback secondary" data-feedback-for="profile" role="status"></p>
+        <p id="profile-pending" class="feedback secondary" hidden>Restart the host to apply the saved profile.</p>
+      </div>
+    </form>
+    <div class="row" data-action-group hidden>
+      <div>
+        <h3>Profile contents</h3>
+        <p class="secondary">Edit Pi’s settings and models, or import an existing profile.</p>
+      </div>
+      <div class="actions">
+        ${button("editProfile")}
+        ${button("importProfile")}
+      </div>
+    </div>
+  </section>
+
+  <section aria-labelledby="maintenance-heading">
+    <header class="section-header">
+      <h2 id="maintenance-heading">Maintenance</h2>
+    </header>
+    <div class="row">
+      <div>
+        <h3>Troubleshooting</h3>
+        <p class="secondary">View host diagnostics or reinstall the Pi runtime.</p>
+      </div>
+      <div class="actions">
+        ${button("showDiagnostics")}
         ${button("reinstallRuntime")}
+      </div>
+    </div>
+    <div class="row" data-action-group hidden>
+      <div>
+        <h3>Workspace cleanup</h3>
+        <p class="secondary">Delete a saved chat or disconnect Pi from this workspace.</p>
+      </div>
+      <div class="actions">
+        ${button("deleteSession")}
         ${button("disconnect")}
       </div>
-    </details>
+    </div>
   </section>
 </main>
 <script nonce="${nonce}" src="${asset("dashboard.js")}"></script>

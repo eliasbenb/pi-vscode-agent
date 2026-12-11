@@ -275,6 +275,22 @@ test("the status item opens one dashboard, with live status and the existing com
   assert.match(panel.webview.html, /default-src 'none'/);
   const [, nonce] = panel.webview.html.match(/script-src 'nonce-([^']+)'/);
   assert(panel.webview.html.includes(`nonce="${nonce}"`));
+  const sectionActions = (section) => {
+    const [, body] = panel.webview.html.match(
+      new RegExp(`<section aria-labelledby="${section}-heading">([\\s\\S]*?)</section>`),
+    );
+    return Array.from(body.matchAll(/data-action="([^"]+)"/g), ([, action]) => action);
+  };
+  assert.deepEqual(sectionActions("host"), ["openChat", "restartHost"]);
+  assert.deepEqual(sectionActions("workspace"), ["setUp", "setUpAgents", "configurePorts"]);
+  assert.deepEqual(sectionActions("profile"), ["signIn", "signOut", "editProfile", "importProfile"]);
+  assert.deepEqual(sectionActions("maintenance"), [
+    "showDiagnostics",
+    "reinstallRuntime",
+    "deleteSession",
+    "disconnect",
+  ]);
+  assert.doesNotMatch(panel.webview.html, /<details\b/);
   await run("openDashboard");
   assert.equal(state.panels.length, 1);
   assert.equal(panel.reveals, 1);
@@ -284,6 +300,7 @@ test("the status item opens one dashboard, with live status and the existing com
   assert.equal(latest().primary.action, "setUp");
   assert(!latest().actions.includes("deleteSession"));
   panel.receive({ type: "action", action: "workbench.action.quit" });
+  assert.equal(latest().feedback.scope, "action");
   assert(latest().feedback.error);
   assert(!state.executed.includes("workbench.action.quit"));
 
@@ -316,6 +333,7 @@ test("inline settings use the right scopes, validate paths, and report when a re
   assert.equal(latest().inheritedAutoStart, false);
   panel.receive({ type: "autoStart", value: "on" });
   await until(() => latest().autoStart === "on" && !latest().busy);
+  assert.equal(latest().feedback.scope, "autoStart");
   assert.equal(state.workspaceSettings.get("piAgent.autoStart"), true);
   assert.equal(state.settings.get("piAgent.autoStart"), false);
   panel.receive({ type: "autoStart", value: "inherit" });
@@ -323,6 +341,7 @@ test("inline settings use the right scopes, validate paths, and report when a re
   assert(!state.workspaceSettings.has("piAgent.autoStart"));
 
   panel.receive({ type: "profile", value: "relative/pi-profile" });
+  assert.equal(latest().feedback.scope, "profile");
   assert.match(latest().feedback.text, /absolute path/);
   assert(!state.settings.has("piAgent.profileDirectory"));
   const custom = path.join(root, "custom-pi-profile");
