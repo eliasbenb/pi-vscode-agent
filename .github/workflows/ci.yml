@@ -84,24 +84,27 @@ jobs:
       - run: mise run demo
 
       - name: Publish the demos to the demos branch
-        if: ${{ !cancelled() }}
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ needs.release-please.outputs.tag }}
         run: |
-          shopt -s nullglob
-          gifs=(demo/out/demo-*.gif)
-          (( ${#gifs[@]} )) || exit 0
+          gifs=(demo/out/demo-{chat,agents,setup-chat,setup-pi,setup-agents}.gif)
+          for gif in "${gifs[@]}"; do
+            if [[ ! -s "$gif" ]]; then
+              echo "::error::Missing recording: $gif"
+              exit 1
+            fi
+          done
           gh auth setup-git
           site="$RUNNER_TEMP/demos"
           git init -q -b demos "$site"
           git -C "$site" remote add origin "https://github.com/$GITHUB_REPOSITORY.git"
-          if git -C "$site" fetch -q --depth=1 origin demos; then git -C "$site" checkout -q FETCH_HEAD -- .; fi
+          previous=$(git -C "$site" ls-remote origin refs/heads/demos)
           cp "${gifs[@]}" "$site"
           git -C "$site" add -A
           git -C "$site" -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
-            commit -q -m "Record demos for $RELEASE_TAG"
-          git -C "$site" push -q -f origin demos
+            commit -q -m "docs(demos): record $RELEASE_TAG"
+          git -C "$site" push -q --force-with-lease="refs/heads/demos:${previous%%$'\t'*}" origin demos
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}

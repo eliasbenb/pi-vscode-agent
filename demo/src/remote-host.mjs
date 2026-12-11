@@ -1,4 +1,5 @@
 // Drive VS Code's manual Agents registration without putting the copied token in a recording or log.
+import { errors } from "playwright-core";
 import { workspace, agentsHost } from "./scenario.mjs";
 import { answerDialog, appears, dialogButton, reveal, runCommand } from "./vscode.mjs";
 
@@ -27,7 +28,12 @@ async function openAgents({ app, page, human, caption, skip }) {
     await agents.locator(".interactive-input-part .monaco-editor").first().waitFor({ timeout: 60_000 });
     const signedOut = agents.getByText("Continue Without Signing In", { exact: true });
     if (await appears(signedOut, 1200)) {
-      await signedOut.click({ timeout: 5000 });
+      try {
+        await signedOut.click({ timeout: 5000 });
+      } catch (error) {
+        // Agents may dismiss the prompt itself while Playwright waits for an actionable button.
+        if (!(error instanceof errors.TimeoutError) || (await signedOut.isVisible())) throw error;
+      }
       await signedOut.waitFor({ state: "hidden", timeout: 5000 });
     }
     await reveal(app, "Agents");
