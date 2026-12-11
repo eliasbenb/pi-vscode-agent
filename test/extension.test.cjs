@@ -109,6 +109,18 @@ beforeEach(async () => {
 });
 afterEach(() => extension.deactivate());
 
+test("activation leaves the output channel unopened until Pi has something to log", async (t) => {
+  vscode.workspace.workspaceFolders = [await folder("idle")];
+  const createOutputChannel = t.mock.method(vscode.window, "createOutputChannel");
+  extension.activate(context());
+  await run("openDashboard");
+  assert.equal(createOutputChannel.mock.callCount(), 0);
+
+  await settle();
+  await settle();
+  assert.equal(createOutputChannel.mock.callCount(), 1);
+});
+
 test(
   "Pi's commands work when the Linux extension host returns no process report",
   { skip: process.platform !== "linux" },
@@ -198,7 +210,7 @@ test("once VS Code finalizes the API, Pi uses it without argv.json", async () =>
   assert.deepEqual(state.registered, [{ name: "project", address: "127.0.0.1:31415", connectionToken: TOKEN }]);
 });
 
-test("Set Up Chat starts the workspace's host and adds it to this window's Chat only", async () => {
+test("Set Up Chat starts the workspace's host and adds it to this window's Chat only", async (t) => {
   const project = await folder("project");
   vscode.workspace.workspaceFolders = [project];
   const profile = path.join(desktop, "User", ".pi-vscode-agent", "profile");
@@ -235,8 +247,9 @@ test("Set Up Chat starts the workspace's host and adds it to this window's Chat 
   assert.deepEqual(state.registered, [], "the host leaves Chat with its window");
   assert.equal(hosts[0].stopped, true);
 
-  // Reopening the workspace brings Pi back without asking anything.
+  // Reopening the workspace brings Pi back without asking anything or rewriting preferences.
   const shown = state.messages.length;
+  const update = t.mock.method(window.workspaceState, "update");
   extension.activate(window);
   await until(() => state.contexts.get("piAgent.connected"));
   assert.equal(hosts.length, 2);
@@ -244,6 +257,7 @@ test("Set Up Chat starts the workspace's host and adds it to this window's Chat 
   assert.deepEqual(state.errors, []);
   assert.equal(state.messages.length, shown);
   assert.deepEqual(state.progress, []);
+  assert.equal(update.mock.callCount(), 0);
   assert.equal(state.executed.filter((id) => id === "workbench.action.openApplicationSettingsJson").length, 1);
 });
 

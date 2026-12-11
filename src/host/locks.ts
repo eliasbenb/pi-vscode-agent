@@ -1,6 +1,5 @@
 import { mkdir } from "node:fs/promises";
 import { setTimeout } from "node:timers/promises";
-import lockfile from "proper-lockfile";
 import { isRecord, PiError } from "#/common";
 
 /** A lock whose holder stops refreshing it for this long, say because its extension host died, is free to take. */
@@ -14,7 +13,10 @@ export interface HeldLock {
 
 /** Waits for `directory`'s lock, and holds it until released. `busy` is the error if the wait times out. */
 export async function holdLock(directory: string, signal: AbortSignal, busy: string): Promise<HeldLock> {
-  await mkdir(directory, { recursive: true, mode: 0o700 });
+  const [{ default: lockfile }] = await Promise.all([
+    import("proper-lockfile"),
+    mkdir(directory, { recursive: true, mode: 0o700 }),
+  ]);
   const lost = new AbortController();
   const wait = AbortSignal.any([signal, AbortSignal.timeout(STALE + 5000)]);
   for (;;) {
@@ -50,6 +52,7 @@ export async function withLock<T>(
   }
 }
 
-export function isLocked(directory: string) {
+export async function isLocked(directory: string) {
+  const { default: lockfile } = await import("proper-lockfile");
   return lockfile.check(directory, { stale: STALE }).catch(() => false);
 }

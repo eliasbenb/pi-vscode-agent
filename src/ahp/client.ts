@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import WebSocket, { type RawData } from "ws";
+import { type RawData } from "ws";
 import { isRecord, LOOPBACK, PiError, validPort, validToken } from "#/common";
 import { AHP_VERSION } from "#/host/versions";
 
@@ -52,10 +52,12 @@ function readFrame(data: RawData): unknown {
  * Opens a connection, checks it's this pi-ahp version, sends at most one request and closes. A request is
  * never retried, since a dropped deletion may have happened.
  */
-function exchange({ port, token, signal }: Listener, request?: Request) {
+async function exchange({ port, token, signal }: Listener, request?: Request) {
   signal?.throwIfAborted();
   if (!validPort(port) || !validToken(token))
     throw new PiError("Pi has an invalid listener port or connection token. Run Pi: Restart Host.");
+  const { default: WebSocket } = await import("ws");
+  signal?.throwIfAborted();
   const endpoint = new URL(`ws://${LOOPBACK}:${port}`);
   endpoint.searchParams.set("tkn", token);
   const ws = new WebSocket(endpoint, { handshakeTimeout: 2500, maxPayload: 16 * 1024 * 1024 });

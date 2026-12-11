@@ -62,7 +62,7 @@ class PiExtension {
   /** VS Code reads argv.json only when it starts, so this can't change while the extension runs. */
   private readonly api = apiState();
   private readonly lifetime = new AbortController();
-  private readonly output = vscode.window.createOutputChannel("Pi");
+  private channel?: vscode.OutputChannel;
   private readonly recentLog: string[] = [];
   private readonly status = new PiStatus();
   private readonly dashboard: PiDashboard;
@@ -89,7 +89,6 @@ class PiExtension {
     const command = (id: Command, run: () => Promise<void>) =>
       vscode.commands.registerCommand(commandId(id), () => this.enqueue(run));
     this.context.subscriptions.push(
-      this.output,
       this.status,
       this.dashboard,
       vscode.commands.registerCommand(commandId("openDashboard"), () => this.dashboard.open()),
@@ -151,6 +150,8 @@ class PiExtension {
   }
 
   private async save(change: Preferences) {
+    const keys = Object.keys(change) as (keyof Preferences)[];
+    if (keys.every((key) => this.saved[key] === change[key])) return;
     const next = { ...this.saved, ...change };
     await this.context.workspaceState.update(PREFERENCES, next);
     this.saved = next;
@@ -221,6 +222,14 @@ class PiExtension {
         commands.map((command) => [COMMANDS[command], () => vscode.commands.executeCommand(commandId(command))]),
       ),
     );
+  }
+
+  private get output() {
+    if (!this.channel) {
+      this.channel = vscode.window.createOutputChannel("Pi");
+      this.context.subscriptions.push(this.channel);
+    }
+    return this.channel;
   }
 
   private log(line: string) {
