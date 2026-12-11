@@ -324,7 +324,7 @@ class PiExtension {
     this.lifetime.signal.throwIfAborted();
     const managed = available ? undefined : this.runtime.managedNode;
     const planned = available ?? managed;
-    if (!planned)
+    if (!planned || (managed && !(await managed.canInstall(this.lifetime.signal))))
       throw new PiError(
         "Install Node.js 24 or later with npm on this host. Automatic Node.js setup isn't supported here.",
       );

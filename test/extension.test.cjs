@@ -109,6 +109,20 @@ beforeEach(async () => {
 });
 afterEach(() => extension.deactivate());
 
+test(
+  "Pi's commands work when the Linux extension host returns no process report",
+  { skip: process.platform !== "linux" },
+  async (t) => {
+    t.mock.method(process.report, "getReport", () => undefined);
+    vscode.env.remoteName = "wsl";
+    vscode.workspace.workspaceFolders = [await folder("no-process-report")];
+    extension.activate(context());
+    await run("openDashboard");
+    assert.equal(state.panels.at(-1)?.title, "Pi Dashboard");
+    assert.deepEqual(state.errors, []);
+  },
+);
+
 test("without the proposed API, Set Up Chat lists Pi in argv.json, asks to quit VS Code, then carries on", async () => {
   const project = await folder("project");
   vscode.workspace.workspaceFolders = [project];
@@ -351,6 +365,7 @@ test("setup asks before downloading Node.js and installs Pi with the private npm
     assert.equal(withNpm, !installed);
     return installed ? tools : undefined;
   });
+  t.mock.method(ManagedNode.prototype, "canInstall", async () => true);
   const download = t.mock.method(ManagedNode.prototype, "install", async () => tools);
   const install = t.mock.method(runtime.Runtime.prototype, "install", async (selected) => {
     assert.equal(selected, tools);
@@ -385,6 +400,7 @@ test("automatic startup never downloads a missing Node.js; Restart Host can inst
   if (!ManagedNode.forHost(window.globalStorageUri.fsPath)) return t.skip("no managed Node distribution for this host");
   window.stores.set("node-missing:pi.workspace", { active: true });
   t.mock.method(runtime.Runtime.prototype, "resolveNode", async () => undefined);
+  t.mock.method(ManagedNode.prototype, "canInstall", async () => true);
   const download = t.mock.method(ManagedNode.prototype, "install", async () => ({ node: process.execPath }));
   const install = t.mock.method(runtime.Runtime.prototype, "install", async () =>
     assert.fail("Pi is already installed"),

@@ -1,10 +1,11 @@
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { constants, createWriteStream } from "node:fs";
 import { mkdtemp, rename, rm } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
+import { promisify } from "node:util";
 import { PiError } from "#/common";
 import { accessible, closed, NODE_BINARY, nodeVersion, type NodeTools } from "#/host/node";
 
@@ -21,6 +22,7 @@ const CHECKSUMS = new Map([
 const NODE_DIST = `https://nodejs.org/dist/v${MANAGED_NODE_VERSION}`;
 const MAX_ARCHIVE_BYTES = 128 * 1024 * 1024;
 const WINDOWS = process.platform === "win32";
+const run = promisify(execFile);
 
 export function isManagedNodeDirectory(name: string) {
   return /^node-v\d+\.\d+\.\d+-(?:darwin|linux|win)-(?:arm64|x64)$/.test(name);
@@ -77,11 +79,6 @@ export class ManagedNode {
     const target = `${WINDOWS ? "win" : process.platform}-${process.arch}`;
     const checksum = CHECKSUMS.get(target);
     if (!checksum) return;
-    // Use the regular glibc archive, not a musl build on Alpine and similar hosts.
-    if (process.platform === "linux") {
-      const { header } = process.report.getReport() as { header: { glibcVersionRuntime?: string } };
-      if (!header.glibcVersionRuntime) return;
-    }
     return new ManagedNode(storage, `node-v${MANAGED_NODE_VERSION}-${target}`, checksum);
   }
 
@@ -93,6 +90,23 @@ export class ManagedNode {
     private readonly checksum: string,
   ) {
     this.directory = join(storage, name);
+  }
+
+  /** Check only before offering a download: VS Code's extension host may not provide process reports. */
+  async canInstall(signal: AbortSignal) {
+    signal.throwIfAborted();
+    if (process.platform !== "linux") return true;
+    // The pinned Linux archives require glibc. Don't run a project-provided getconf from PATH.
+    for (const file of ["/usr/bin/getconf", "/bin/getconf"]) {
+      try {
+        const { stdout } = await run(file, ["GNU_LIBC_VERSION"], { signal, timeout: 5000, maxBuffer: 1024 });
+        signal.throwIfAborted();
+        return /^glibc \d/.test(stdout);
+      } catch {
+        signal.throwIfAborted();
+      }
+    }
+    return false;
   }
 
   private async tools(directory: string, signal: AbortSignal): Promise<NodeTools | undefined> {
