@@ -193,7 +193,8 @@ export class ProfileCommands {
     );
     if (!choice) return;
     if (!choice.file) {
-      await vscode.commands.executeCommand("workbench.action.openSettings", PROFILE_SETTING);
+      const command = vscode.env.remoteName ? "workbench.action.openRemoteSettings" : "workbench.action.openSettings";
+      await vscode.commands.executeCommand(command, { query: `@id:${PROFILE_SETTING}` });
       return;
     }
     const uri = child(folder, choice.file);
