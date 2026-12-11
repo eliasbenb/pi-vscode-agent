@@ -6,6 +6,7 @@ const path = require("node:path");
 const { after, afterEach, beforeEach, mock, test } = require("node:test");
 const { parse } = require("jsonc-parser");
 const ahp = require("#/ahp/client");
+const { ManagedNode, MANAGED_NODE_VERSION } = require("#/host/managed-node");
 const runtime = require("#/host/runtime");
 const { WorkspaceHost } = require("#/host/workspace-host");
 const { fakeVscode, requireWithVscode, Uri } = require("#/test/fixtures/vscode.cjs");
@@ -24,7 +25,7 @@ const fake = fakeVscode(desktop);
 const { vscode, state, status, tabs, run } = fake;
 const extension = requireWithVscode(vscode, "#/extension");
 
-mock.method(runtime, "findNode", async () => process.execPath);
+mock.method(runtime.Runtime.prototype, "resolveNode", async () => ({ node: process.execPath }));
 mock.method(runtime.Runtime.prototype, "installed", async () => true);
 mock.method(runtime.Runtime.prototype, "loginProviders", async () => [
   { id: "fixture-both", name: "Fixture Both", oauth: true, apiKey: true },
@@ -333,6 +334,74 @@ test("automatic startup does not ask to reinstall a missing runtime", async (t) 
   assert.deepEqual(modals(), []);
   assert.deepEqual([hosts, state.errors, state.progress], [[], [], []]);
   assert.match(status.tooltip, /runtime isn't installed/);
+});
+
+test("setup asks before downloading Node.js and installs Pi with the private npm", async (t) => {
+  vscode.workspace.workspaceFolders = [await folder("managed-node")];
+  const window = context({ workspace: "managed-node" });
+  const managed = ManagedNode.forHost(window.globalStorageUri.fsPath);
+  if (!managed) return t.skip("no managed Node distribution for this host");
+  const tools = {
+    node: path.join(managed.directory, "node-fixture"),
+    npm: path.join(managed.directory, "npm-fixture"),
+  };
+  let installed = false;
+  t.mock.method(runtime.Runtime.prototype, "installed", async () => installed);
+  t.mock.method(runtime.Runtime.prototype, "resolveNode", async (withNpm) => {
+    assert.equal(withNpm, !installed);
+    return installed ? tools : undefined;
+  });
+  const download = t.mock.method(ManagedNode.prototype, "install", async () => tools);
+  const install = t.mock.method(runtime.Runtime.prototype, "install", async (selected) => {
+    assert.equal(selected, tools);
+    installed = true;
+  });
+  extension.activate(window);
+  state.answer = () => undefined;
+  await run("setUp");
+  assert.deepEqual(modals(), ["Install Pi in this environment?"]);
+  const notice = state.messages.find(({ options }) => options?.modal);
+  assert(notice.options.detail.includes(`Node.js ${MANAGED_NODE_VERSION} and npm will be downloaded`));
+  assert(notice.options.detail.includes(managed.directory));
+  assert.equal(download.mock.callCount(), 0);
+  assert.equal(install.mock.callCount(), 0);
+  assert.equal(hosts.length, 0);
+
+  state.answer = (_kind, _text, options, actions) => (options?.modal ? actions[0] : undefined);
+  await run("setUp");
+  assert.deepEqual(state.errors, []);
+  assert.equal(download.mock.callCount(), 1);
+  assert.equal(install.mock.callCount(), 1);
+  assert.equal(hosts.at(-1).options.node, tools.node);
+  assert.equal(state.progress.at(-1).title, "Installing Node.js and Pi…");
+  await run("restartHost");
+  assert.equal(download.mock.callCount(), 1, "restarting uses the cached tools");
+  assert.equal(hosts.at(-1).options.node, tools.node);
+});
+
+test("automatic startup never downloads a missing Node.js; Restart Host can install just Node.js", async (t) => {
+  vscode.workspace.workspaceFolders = [await folder("node-missing")];
+  const window = context({ workspace: "node-missing" });
+  if (!ManagedNode.forHost(window.globalStorageUri.fsPath)) return t.skip("no managed Node distribution for this host");
+  window.stores.set("node-missing:pi.workspace", { active: true });
+  t.mock.method(runtime.Runtime.prototype, "resolveNode", async () => undefined);
+  const download = t.mock.method(ManagedNode.prototype, "install", async () => ({ node: process.execPath }));
+  const install = t.mock.method(runtime.Runtime.prototype, "install", async () =>
+    assert.fail("Pi is already installed"),
+  );
+  extension.activate(window);
+  await settle();
+  assert.deepEqual(modals(), []);
+  assert.deepEqual([hosts, state.errors, state.progress], [[], [], []]);
+  assert.equal(download.mock.callCount(), 0);
+  assert.match(status.tooltip, /Node.js is missing/);
+
+  await run("restartHost");
+  assert.deepEqual(modals(), ["Install Node.js for Pi in this environment?"]);
+  assert.equal(download.mock.callCount(), 1);
+  assert.equal(install.mock.callCount(), 0);
+  assert.equal(hosts.length, 1);
+  assert.equal(state.progress.at(-1).title, "Installing Node.js…");
 });
 
 test("every workspace is its own: a folder, its .code-workspace, the same path in a container", async () => {

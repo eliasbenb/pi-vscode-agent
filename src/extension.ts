@@ -3,8 +3,10 @@ import * as vscode from "vscode";
 import { COMMANDS, commandId, mentionedCommands, type Command } from "#/commands";
 import { LOOPBACK, PiError, sha256 } from "#/common";
 import { HostLifecycle } from "#/host/lifecycle";
+import { MANAGED_NODE_VERSION, ManagedNode } from "#/host/managed-node";
+import { type NodeTools } from "#/host/node";
 import { writeProfileFiles } from "#/host/profile";
-import { findNode, Runtime } from "#/host/runtime";
+import { Runtime } from "#/host/runtime";
 import { RUNTIME_LABEL } from "#/host/versions";
 import { assertRuntimeIdle, forgetWorkspace, WorkspaceHost, type RunningHost } from "#/host/workspace-host";
 import { setUpAgentsWindow } from "#/vscode/agents-window";
@@ -46,6 +48,7 @@ interface Connection {
   name: string;
   folder: vscode.Uri;
   host: RunningHost;
+  node: string;
   /** The custom profile the host started with, if any. */
   profile: string | undefined;
   endpoint: EditorEndpoint;
@@ -313,15 +316,25 @@ class PiExtension {
     await assertWorkspaceFolder(folder, workspace.cwd);
     const custom = customProfile();
     const reinstall = mode === "update";
-    const install = reinstall || !(await this.runtime.installed());
-    if (install && !interactive)
+    const packages = reinstall || !(await this.runtime.installed());
+    if (packages && !interactive)
       throw new PiError("Pi's runtime isn't installed here. Run Pi: Restart Host to install it.");
     await mkdir(this.runtime.storage, { recursive: true, mode: 0o700 });
-    const node = await findNode(this.runtime.storage, this.lifetime.signal);
+    const available = await this.runtime.resolveNode(packages, this.lifetime.signal);
     this.lifetime.signal.throwIfAborted();
-    if (install && !(await this.confirmInstall(reinstall))) return;
+    const managed = available ? undefined : this.runtime.managedNode;
+    const planned = available ?? managed;
+    if (!planned)
+      throw new PiError(
+        "Install Node.js 24 or later with npm on this host. Automatic Node.js setup isn't supported here.",
+      );
+    if (managed && !interactive)
+      throw new PiError("Node.js is missing. Run Pi: Restart Host to install a private copy.");
+    if ((packages || managed) && !(await this.confirmInstall(packages, reinstall, managed))) return;
     const profile = custom ?? (await ManagedProfile.open(this.context, interactive));
-    if (install && !(await this.install(node, reinstall))) return;
+    const tools = packages || !available ? await this.install(planned, packages, reinstall) : available;
+    if (!tools) return;
+    const { node } = tools;
     this.lifetime.signal.throwIfAborted();
     await this.disconnect();
     this.lifetime.signal.throwIfAborted();
@@ -350,7 +363,16 @@ class PiExtension {
         scope.signal,
       );
       if (!endpoint) return;
-      const connection: Connection = { scope, workspace, name: identity.name, folder, host, profile: custom, endpoint };
+      const connection: Connection = {
+        scope,
+        workspace,
+        name: identity.name,
+        folder,
+        host,
+        node,
+        profile: custom,
+        endpoint,
+      };
       await this.publish(connection, port);
       if (scope.signal.aborted) return;
       this.connecting = false;
@@ -423,23 +445,38 @@ class PiExtension {
       this.log("Pi's address or token changed. Remove the old entry in Agents, then run Pi: Set Up Agents Window.");
   }
 
-  private async confirmInstall(reinstall: boolean) {
+  private async confirmInstall(packages: boolean, reinstall: boolean, managed?: ManagedNode) {
     const action = reinstall ? "Reinstall" : "Install";
+    const subject = packages ? "Pi" : "Node.js for Pi";
+    const detail = [
+      ...(packages ? [`${RUNTIME_LABEL}\nInstall in: ${this.runtime.directory}`] : []),
+      ...(managed
+        ? [
+            `A private copy of Node.js ${MANAGED_NODE_VERSION} and npm will be downloaded from nodejs.org.\nInstall in: ${managed.directory}\nThis won't change the system install or PATH.`,
+          ]
+        : []),
+      reinstall
+        ? "Close or disconnect the other Pi windows before reinstalling."
+        : "Other workspaces in this environment share this install.",
+    ].join("\n\n");
     const answer = await vscode.window.showInformationMessage(
-      `${action} Pi in ${vscode.env.remoteName ?? "this environment"}?`,
-      {
-        modal: true,
-        detail: `${RUNTIME_LABEL}\nInstall in: ${this.runtime.directory}\n\n${reinstall ? "Close or disconnect the other Pi windows before reinstalling." : "Other workspaces in this environment share this install."}`,
-      },
+      `${action} ${subject} in ${vscode.env.remoteName ?? "this environment"}?`,
+      { modal: true, detail },
       action,
     );
     return answer === action;
   }
 
-  /** Returns false if the person cancelled. */
-  private install(node: string, replace: boolean) {
+  /** Returns the launched toolchain, or undefined if the person cancelled. */
+  private install(planned: NodeTools | ManagedNode, packages: boolean, replace: boolean) {
+    const title =
+      planned instanceof ManagedNode
+        ? packages
+          ? "Installing Node.js and Pi…"
+          : "Installing Node.js…"
+        : "Installing Pi…";
     return vscode.window.withProgress(
-      { location: vscode.ProgressLocation.Notification, title: "Installing Pi…", cancellable: true },
+      { location: vscode.ProgressLocation.Notification, title, cancellable: true },
       async (_progress, cancellation) => {
         const cancel = new AbortController();
         const subscription = cancellation.onCancellationRequested(() => cancel.abort());
@@ -447,19 +484,20 @@ class PiExtension {
         const signal = AbortSignal.any([this.lifetime.signal, cancel.signal]);
         try {
           signal.throwIfAborted();
-          await this.runtime.withInstallation(signal, async (signal) => {
-            if (!replace && (await this.runtime.installed())) return;
+          return await this.runtime.withInstallation(signal, async (signal) => {
+            const tools = planned instanceof ManagedNode ? await planned.install(signal) : planned;
+            if (!packages || (!replace && (await this.runtime.installed()))) return tools;
             if (!replace) await assertRuntimeIdle(this.runtime);
             const stopPi = async () => {
               await this.disconnect();
               await assertRuntimeIdle(this.runtime);
             };
-            await this.runtime.install(node, signal, replace ? stopPi : undefined);
+            await this.runtime.install(tools, signal, replace ? stopPi : undefined);
+            return tools;
           });
-          return true;
         } catch (error) {
           if (!cancel.signal.aborted || this.lifetime.signal.aborted) throw error;
-          return false;
+          return undefined;
         } finally {
           subscription.dispose();
         }
@@ -591,6 +629,7 @@ class PiExtension {
     const running = connection && [
       `Folder: ${connection.workspace.cwd}`,
       `Workspace storage: ${connection.workspace.directory}`,
+      `Node.js executable: ${connection.node}`,
       `Listener: ${LOOPBACK}:${connection.host.port}`,
       `Chat host: ${connection.name} at ${connection.endpoint.address} (${connection.endpoint.method}), in this window only.`,
     ];

@@ -7,7 +7,7 @@ const path = require("node:path");
 const { test } = require("node:test");
 const { fileURLToPath, pathToFileURL } = require("node:url");
 const WebSocket = require("ws");
-const { Runtime, findNode } = require("#/host/runtime");
+const { Runtime } = require("#/host/runtime");
 const { parseProfileDirectory } = require("#/host/profile");
 const { startHost } = require("#/host/process");
 const { WorkspaceHost, assertRuntimeIdle, forgetWorkspace } = require("#/host/workspace-host");
@@ -324,10 +324,13 @@ test(
     const runtime = new Runtime(path.join(options.cwd, "storage"));
     await mkdir(runtime.storage, { recursive: true });
     const signal = AbortSignal.timeout(300000);
-    const node = await findNode(runtime.storage);
+    const install = process.env.PI_RUNTIME_SMOKE === "1";
+    const tools = await runtime.resolveNode(install, signal);
+    assert(tools);
+    const { node } = tools;
     const cli = runtime.hostCli;
-    if (process.env.PI_RUNTIME_SMOKE === "1") {
-      await runtime.withInstallation(signal, (signal) => runtime.install(node, signal));
+    if (install) {
+      await runtime.withInstallation(signal, (signal) => runtime.install(tools, signal));
     } else {
       await mkdir(runtime.directory);
       await symlink(

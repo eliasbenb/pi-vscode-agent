@@ -1,13 +1,13 @@
 import { execFile, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { constants } from "node:fs";
-import { access, mkdtemp, readdir, realpath, rename, rm, writeFile } from "node:fs/promises";
-import { delimiter, dirname, isAbsolute, join } from "node:path";
+import { mkdtemp, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { promisify } from "node:util";
 import { isRecord, PiError } from "#/common";
 import { ifExists, readJson } from "#/host/files";
 import { withLock } from "#/host/locks";
-import { closed, runtimeEnv } from "#/host/node";
+import { isManagedNodeDirectory, ManagedNode } from "#/host/managed-node";
+import { accessible, closed, findSystemNode, runtimeEnv, type NodeTools } from "#/host/node";
 import { AHP_VERSION, PI_VERSION } from "#/host/versions";
 
 const AHP_PACKAGE = "pi-ahp";
@@ -42,65 +42,6 @@ export interface LoginProvider {
   apiKey: boolean;
 }
 
-function pathEntries() {
-  return (process.env.PATH ?? "")
-    .split(delimiter)
-    .map((path) => path.replace(/^"|"$/g, ""))
-    .filter(isAbsolute);
-}
-
-function accessible(path: string, mode = constants.R_OK) {
-  return access(path, mode).then(
-    () => true,
-    () => false,
-  );
-}
-
-/** The first Node.js 24 or later on PATH. Relative PATH entries are skipped, so a project can't choose it. */
-export async function findNode(storage: string, signal?: AbortSignal) {
-  const binary = process.platform === "win32" ? "node.exe" : "node";
-  for (const dir of pathEntries()) {
-    signal?.throwIfAborted();
-    const node = join(dir, binary);
-    if (!(await accessible(node, constants.X_OK))) continue;
-    const child = spawn(node, ["--version"], {
-      cwd: storage,
-      env: runtimeEnv(node),
-      stdio: ["ignore", "pipe", "ignore"],
-      windowsHide: true,
-      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(5000)]) : AbortSignal.timeout(5000),
-    });
-    let version = "";
-    child.stdout.on("data", (chunk: Buffer) => {
-      if (version.length < 128) version += chunk.toString();
-    });
-    const { code } = await closed(child);
-    signal?.throwIfAborted();
-    const match = /^v(\d+)\.\d+\.\d+$/.exec(version.trim());
-    if (code === 0 && match && Number(match[1]) >= 24) return node;
-  }
-  throw new PiError("Install Node.js 24 or later with npm in this workspace's environment, then reload VS Code.");
-}
-
-async function findNpm(node: string) {
-  const dirs = new Set([dirname(node), dirname(await realpath(node)), ...pathEntries()]);
-  for (const dir of dirs) {
-    for (const relative of [
-      "node_modules/npm/bin/npm-cli.js",
-      "../lib/node_modules/npm/bin/npm-cli.js",
-      "../share/nodejs/npm/bin/npm-cli.js",
-    ]) {
-      const candidate = join(dir, relative);
-      if (await accessible(candidate)) return candidate;
-    }
-    if (process.platform !== "win32") {
-      const candidate = await realpath(join(dir, "npm")).catch(() => undefined);
-      if (candidate?.endsWith("/npm-cli.js")) return candidate;
-    }
-  }
-  throw new PiError("Couldn't find npm. Install it with Node.js 24 or later and reload VS Code.");
-}
-
 async function versionAt(root: string, name: string) {
   const manifest = await readJson(join(root, "node_modules", name, "package.json"));
   return isRecord(manifest) && typeof manifest.version === "string" ? manifest.version : undefined;
@@ -118,8 +59,16 @@ async function hasRuntime(root: string) {
 
 export class Runtime {
   readonly directory: string;
+  readonly managedNode: ManagedNode | undefined;
+
   constructor(readonly storage: string) {
     this.directory = join(storage, `runtime-${AHP_VERSION}-${PI_VERSION}`);
+    this.managedNode = ManagedNode.forHost(storage);
+  }
+
+  /** Discovery never downloads anything, including during an automatic restart or sign-in. */
+  async resolveNode(withNpm: boolean, signal: AbortSignal) {
+    return (await findSystemNode(this.storage, withNpm, signal)) ?? this.managedNode?.installed(signal);
   }
   get hostCli() {
     return join(this.directory, HOST_CLI);
@@ -172,9 +121,9 @@ export class Runtime {
     return withLock(join(this.storage, "installation"), signal, busy, work);
   }
 
-  async install(node: string, signal: AbortSignal, beforeReplace?: () => Promise<void>) {
-    const npm = await findNpm(node);
+  async install({ node, npm }: NodeTools, signal: AbortSignal, beforeReplace?: () => Promise<void>) {
     signal.throwIfAborted();
+    if (!npm) throw new PiError("Couldn't find npm for Pi's runtime installation.");
     const staging = await mkdtemp(join(this.storage, "install-"));
     try {
       await writeFile(
@@ -240,7 +189,7 @@ export class Runtime {
 
   async uninstall() {
     for (const name of await readdir(this.storage)) {
-      if (/^runtime-\d+\.\d+\.\d+-\d+\.\d+\.\d+(?:\.backup-[a-f0-9-]+)?$/.test(name)) {
+      if (isManagedNodeDirectory(name) || /^runtime-\d+\.\d+\.\d+-\d+\.\d+\.\d+(?:\.backup-[a-f0-9-]+)?$/.test(name)) {
         await rm(join(this.storage, name), { recursive: true, force: true });
       }
     }

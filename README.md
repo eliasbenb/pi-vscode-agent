@@ -56,7 +56,6 @@ _✅ means the feature is supported natively through direct integration with VS 
 ### Prerequisites
 
 - VS Code Desktop 1.149 or later.
-- Node.js 24+ and npm on the VS Code host's `PATH`.
 
 ### Installation
 
@@ -68,9 +67,9 @@ _Note: for testers (unstable), the extension is also automatically built against
 
 ### Set up Chat
 
-1. Open the folder or workspace, click the Pi icon in the status bar, and choose **Set Up Chat**.
+1. Open a VS Code workspace and click the Pi icon in the status bar, and choose **Set Up Chat** (or use the command palette and run **Pi: Set Up Chat**).
 2. The first time, let Pi enable the Chat API, then quit and reopen VS Code. Pi finishes setting up the workspace when its window comes back.
-3. Approve the Pi runtime installation.
+3. Approve the Pi runtime installation. The prompt might also ask you to download a managed Node.js runtime if it's not already in PATH.
 4. In the Chat Sessions page, select **Pi [workspace-name]** in the agent picker.
 5. Select a model (requires [Pi setup](#set-up-pi)) and start chatting.
 

@@ -4,7 +4,7 @@ import { join } from "node:path";
 import * as vscode from "vscode";
 import { isRecord, PiError } from "#/common";
 import { parseProfileDirectory, PROFILE_FILES, writeProfileFiles } from "#/host/profile";
-import { findNode, type Runtime } from "#/host/runtime";
+import { type Runtime } from "#/host/runtime";
 import { child, ifPresent } from "#/vscode/desktop";
 import { chooseLogin } from "#/vscode/login";
 import { ManagedProfile } from "#/vscode/managed-profile";
@@ -49,7 +49,9 @@ export class ProfileCommands {
   async signIn() {
     checkEnvironment();
     if (!(await this.runtime.installed())) throw new PiError("Pi isn't installed here yet. Run Pi: Set Up Chat first.");
-    const node = await findNode(this.runtime.storage, this.signal);
+    const tools = await this.runtime.resolveNode(false, this.signal);
+    if (!tools) throw new PiError("Node.js is missing. Run Pi: Restart Host to set it up before signing in.");
+    const { node } = tools;
     const custom = customProfile();
     if (custom) {
       const login = await this.openLogin(node, custom);
