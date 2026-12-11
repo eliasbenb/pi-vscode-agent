@@ -2,22 +2,13 @@ import { realpathSync, renameSync, writeFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { isAbsolute, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { isMainThread } from "node:worker_threads";
 import { BROKER_ENV, BROKER_FILE, serveBroker } from "#/host/broker";
 import { remoteTransport, type Transport } from "#/host/remote-uris";
 
 export { chatUsage } from "#/host/usage";
 
-const cli = pathToFileURL(realpathSync(process.argv[1]!));
-const host = new URL("../host/pi-host.js", cli).href;
-const serve = new URL("../host/serve.js", cli).href;
-const models = new URL("../pi/models.js", cli).href;
-const services = new URL("../pi/services.js", cli).href;
-const sessionCatalogue = new URL("../pi/session-catalogue.js", cli).href;
-const output = new URL("../pi/pi-output.js", cli).href;
-const outputConsumers = new Set(["event-mapper.js", "history.js"].map((name) => new URL(name, output).href));
-const wire = JSON.stringify(import.meta.url);
 const remote = process.env.PI_VSCODE_REMOTE === "1";
-const broker = process.env[BROKER_ENV] === "1" ? await startBroker() : undefined;
 let credentialsHooked = false;
 
 async function startBroker() {
@@ -143,49 +134,64 @@ export async function wrapHost<T extends PiHost>(create: (options: HostOptions) 
   return result;
 }
 
-// Swaps a few of pi-ahp's modules for wrappers, so the pinned package can stay unpatched.
-registerHooks({
-  resolve(specifier, context, nextResolve) {
-    let source: string;
-    if (context.parentURL === serve && specifier === "./pi-host.js") {
-      source = `import { createPiHost as original } from ${JSON.stringify(host)};
+async function initializeHost() {
+  const cli = pathToFileURL(realpathSync(process.argv[1]!));
+  const host = new URL("../host/pi-host.js", cli).href;
+  const serve = new URL("../host/serve.js", cli).href;
+  const models = new URL("../pi/models.js", cli).href;
+  const services = new URL("../pi/services.js", cli).href;
+  const sessionCatalogue = new URL("../pi/session-catalogue.js", cli).href;
+  const output = new URL("../pi/pi-output.js", cli).href;
+  const outputConsumers = new Set(["event-mapper.js", "history.js"].map((name) => new URL(name, output).href));
+  const wire = JSON.stringify(import.meta.url);
+  const broker = process.env[BROKER_ENV] === "1" ? await startBroker() : undefined;
+
+  // Swaps a few of pi-ahp's modules for wrappers, so the pinned package can stay unpatched.
+  registerHooks({
+    resolve(specifier, context, nextResolve) {
+      let source: string;
+      if (context.parentURL === serve && specifier === "./pi-host.js") {
+        source = `import { createPiHost as original } from ${JSON.stringify(host)};
 import { wrapHost } from ${wire};
 export const createPiHost = (options) => wrapHost(original, options);`;
-    } else if (context.parentURL === serve && specifier === "../pi/session-storage.js") {
-      const pi = nextResolve("@earendil-works/pi-coding-agent", { ...context, parentURL: sessionCatalogue }).url;
-      source = `import { PiSessionCatalogue } from ${JSON.stringify(sessionCatalogue)};
+      } else if (context.parentURL === serve && specifier === "../pi/session-storage.js") {
+        const pi = nextResolve("@earendil-works/pi-coding-agent", { ...context, parentURL: sessionCatalogue }).url;
+        source = `import { PiSessionCatalogue } from ${JSON.stringify(sessionCatalogue)};
 import { SessionManager } from ${JSON.stringify(pi)};
 import { workspaceSessions } from ${wire};
 export const createDefaultPiSessionStorage = (metadata) =>
   workspaceSessions((root) => new PiSessionCatalogue(root, metadata), SessionManager);`;
-    } else if (broker && context.parentURL === services && specifier === "@earendil-works/pi-coding-agent") {
-      const pi = nextResolve(specifier, context).url;
-      source = `import * as pi from ${JSON.stringify(pi)};
+      } else if (broker && context.parentURL === services && specifier === "@earendil-works/pi-coding-agent") {
+        const pi = nextResolve(specifier, context).url;
+        source = `import * as pi from ${JSON.stringify(pi)};
 import { AuthStorage } from ${JSON.stringify(new URL("./core/auth-storage.js", pi).href)};
 import { managedServices } from ${wire};
 export * from ${JSON.stringify(pi)};
 export const createAgentSessionServices = managedServices(pi, AuthStorage);`;
-    } else if (context.parentURL === host && specifier === "../pi/models.js") {
-      source = `import { buildAgentInfo as original } from ${JSON.stringify(models)};
+      } else if (context.parentURL === host && specifier === "../pi/models.js") {
+        source = `import { buildAgentInfo as original } from ${JSON.stringify(models)};
 export * from ${JSON.stringify(models)};
 export const buildAgentInfo = (...args) => ({ ...original(...args), displayName: "Pi",
   description: "Delegate tasks to Pi with eliasbenb/pi-vscode-agent." });`;
-    } else if (specifier === "./pi-output.js" && context.parentURL && outputConsumers.has(context.parentURL)) {
-      source = `import { usageOf as original } from ${JSON.stringify(output)};
+      } else if (specifier === "./pi-output.js" && context.parentURL && outputConsumers.has(context.parentURL)) {
+        source = `import { usageOf as original } from ${JSON.stringify(output)};
 import { chatUsage } from ${wire};
 export * from ${JSON.stringify(output)};
 export const usageOf = (message) => chatUsage(original(message), message);`;
-    } else return nextResolve(specifier, context);
-    return { url: `data:text/javascript,${encodeURIComponent(source)}`, shortCircuit: true };
-  },
-});
+      } else return nextResolve(specifier, context);
+      return { url: `data:text/javascript,${encodeURIComponent(source)}`, shortCircuit: true };
+    },
+  });
 
-function shutdown() {
-  if (!process.emit("SIGTERM")) process.exit(0);
-  setTimeout(() => process.exit(1), 3500).unref();
+  // The extension host that started Pi holds its stdin. When that host goes away, so does Pi.
+  process.stderr.on("error", () => {});
+  process.stdin.resume();
+  process.stdin.on("end", () => {
+    if (!process.emit("SIGTERM")) process.exit(0);
+    setTimeout(() => process.exit(1), 3500).unref();
+  });
+  return broker;
 }
 
-// The extension host that started Pi holds its stdin. When that host goes away, so does Pi.
-process.stderr.on("error", () => {});
-process.stdin.resume();
-process.stdin.on("end", shutdown);
+// Node also loads --import preloads in worker threads.
+const broker = isMainThread ? await initializeHost() : undefined;
