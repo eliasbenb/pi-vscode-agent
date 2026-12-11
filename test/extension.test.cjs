@@ -680,7 +680,7 @@ test("automatic forwarding requests the Pi label and uses VS Code's assigned loc
 
   assert.deepEqual(
     open.mock.calls.map(({ arguments: args }) => args),
-    [[{ remoteAddress: { host: "127.0.0.1", port: 31415 }, label: "Pi", privacy: "private" }]],
+    [[{ remoteAddress: { host: "127.0.0.1", port: 31415 }, label: "Pi AHP", privacy: "private" }]],
   );
   assert.equal(fallback.mock.callCount(), 0);
   assert.deepEqual(state.registered, [{ name: "labeled-forward", address: "localhost:32415", connectionToken: TOKEN }]);
