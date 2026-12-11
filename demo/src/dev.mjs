@@ -6,7 +6,7 @@ import { Human } from "./human.mjs";
 import { setStage } from "./stage.mjs";
 
 const stage = await setStage();
-const { app, page } = await stage.open();
+const { app, page } = await stage.openShowcase();
 const human = new Human(page);
 const AsyncFunction = (async () => {}).constructor;
 

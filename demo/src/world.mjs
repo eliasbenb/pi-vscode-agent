@@ -48,8 +48,8 @@ export async function writeWorkspace() {
   git("commit", "-q", "--allow-empty", "-m", "Merge tag 'sched-core'");
 }
 
-export async function writeVsCodeSettings() {
-  await write(join(paths.userData, "User", "settings.json"), {
+export async function writeVsCodeSettings({ userData = paths.userData, managed = false } = {}) {
+  await write(join(userData, "User", "settings.json"), {
     "workbench.colorTheme": "Default Dark Modern",
     "workbench.startupEditor": "none",
     "workbench.tips.enabled": false,
@@ -65,7 +65,8 @@ export async function writeVsCodeSettings() {
     "security.workspace.trust.enabled": false,
     "git.autofetch": false,
     "chat.tips.enabled": false,
-    "piAgent.profileDirectory": paths.piProfile,
+    "terminal.integrated.gpuAcceleration": "off",
+    ...(managed ? {} : { "piAgent.profileDirectory": paths.piProfile }),
   });
 }
 
@@ -97,8 +98,8 @@ export async function setPiDefaults({ model, thinking }) {
 }
 
 /** Writes the old chats as Pi sessions, dated so the sidebar groups them by day. Needs Pi set up first. */
-export async function seedHistory() {
-  const workspaces = join(paths.userData, "User", "globalStorage", EXTENSION_ID, "workspaces");
+export async function seedHistory(userData = paths.userData) {
+  const workspaces = join(userData, "User", "globalStorage", EXTENSION_ID, "workspaces");
   const [host] = (await readdir(workspaces, { withFileTypes: true })).filter((entry) => entry.isDirectory());
   if (!host) throw new Error(`Pi hasn't set up a workspace in ${workspaces}`);
   const root = join(workspaces, host.name);

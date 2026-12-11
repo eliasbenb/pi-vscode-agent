@@ -1,33 +1,13 @@
-// The Agents window: open it from the editor, run a chat on Pi in this workspace, pick a model, and ask.
+// Showcase an ordinary Pi chat in the Agents window.
 import { setTimeout as delay } from "node:timers/promises";
+import { addHost, environmentPicker, remoteWorkspaceLabel } from "../remote-host.mjs";
 import { agentsHost, workspace } from "../scenario.mjs";
-import { answerDialog, closeWindows, reveal, runCommand } from "../vscode.mjs";
+import { closeWindows, reveal, runCommand } from "../vscode.mjs";
 import { ask, menuItem, pickModel, waitForReply } from "./ui.mjs";
 
-const environmentPicker = 'a.action-label[aria-label^="Environment where the agent runs"]';
-
-/** Off camera, adds Pi's host to Agents as the README says. Pi takes a new port each launch, so every launch needs it. */
+/** Off camera, adds Pi's host before recording a conversation in the showcase. */
 export async function setup({ app, page }) {
-  await runCommand(page, "Pi: Set Up Agents Window");
-  const opened = app.waitForEvent("window");
-  await answerDialog(page, "Copy URL and Open Agents");
-  const agents = await opened;
-  await agents.waitForSelector(".monaco-workbench", { timeout: 60_000 });
-  await reveal(app, "Agents");
-  const url = await app.evaluate(({ clipboard }) => clipboard.readText());
-  await runCommand(agents, "Agents: Add Remote Agent Host...");
-  // A GitHub sign-in notice can take focus while Agents starts, so keep submitting until it asks for a name.
-  const input = agents.locator(".quick-input-widget input.input");
-  const naming = agents.locator(".quick-input-widget", { hasText: "Name Remote Agent Host" });
-  for (let attempt = 0; !(await naming.isVisible()); attempt++) {
-    if (attempt === 10) throw new Error("Agents didn't accept Pi's URL");
-    await input.fill(url);
-    await input.press("Enter");
-    await naming.waitFor({ timeout: 3000 }).catch(() => {});
-  }
-  await input.fill(agentsHost);
-  await input.press("Enter");
-  await agents.getByText(`${workspace.name} [${agentsHost}]`).first().waitFor();
+  const agents = await addHost({ app, page });
   // Agents remembers its layout. Without the side panel, the pickers have room for their labels.
   const sidePanel = agents.locator('.titlebar a[aria-label^="Toggle Side Panel"]');
   if (await sidePanel.evaluate((element) => element.classList.contains("checked"))) await sidePanel.click();
@@ -45,7 +25,7 @@ export async function play({ app, page, human, skip, scene }) {
   const agents = await skip(async () => {
     const window = await opened;
     await window.locator(environmentPicker, { hasText: /\S/ }).waitFor({ timeout: 60_000 });
-    await window.getByText(`${workspace.name} [${agentsHost}]`).first().waitFor();
+    await window.getByText(remoteWorkspaceLabel).first().waitFor();
     // The pickers reflow for a moment after they appear.
     await delay(1200);
     return window;

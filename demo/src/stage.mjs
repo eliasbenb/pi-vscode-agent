@@ -23,38 +23,86 @@ async function shutDown(app) {
   for (let waited = 0; piRunning() && waited < 15_000; waited += 250) await delay(250);
 }
 
-/**
- * Builds a fresh world with Pi set up in it, off camera. `open` then starts VS Code with Pi running for a scene;
- * each scene gets its own launch, so none depends on another's leftovers.
- */
+async function setUpChat(page) {
+  await waitForPi(page, { running: false });
+  await runCommand(page, "Pi: Set Up Chat");
+  await answerDialog(page, "Install");
+  await waitForPi(page, { timeout: 600_000 });
+}
+
+/** Owns the current window across a tutorial restart, including when preparation fails. */
+async function openWorkspace(options, prepare) {
+  const open = () => launch(world.folder, options);
+  let window = await open();
+  const close = () => shutDown(window.app);
+  try {
+    await prepare(window.page);
+  } catch (error) {
+    await close();
+    throw error;
+  }
+  return {
+    get app() {
+      return window.app;
+    },
+    get page() {
+      return window.page;
+    },
+    async reopen() {
+      await close();
+      window = await open();
+      return window;
+    },
+    close,
+  };
+}
+
+/** Prepares the shared fixtures. Individual clips pick a showcase or a clean tutorial profile. */
 export async function setStage() {
   process.env.npm_config_cache = join(paths.cache, "npm");
+  // The demos don't need a network model catalog. The sign-in clip uses the real terminal
+  // prompt for a fixture key, never account OAuth or a request to a real model provider.
+  process.env.PI_OFFLINE = "1";
   await downloadVsCode();
-  const stopScreen = await startScreen();
   await world.reset();
   await world.writeFonts();
   await world.writeWorkspace();
-  await world.writeVsCodeSettings();
   const model = await startFakeModel(Object.values(scenes));
-  await world.writePiProfile(model.baseUrl);
-  installExtension(join(paths.cache, "pi-vscode-agent.vsix"));
-
-  log("Setting up Pi");
-  const setup = await launch(world.folder);
-  await waitForPi(setup.page, { running: false });
-  await runCommand(setup.page, "Pi: Set Up Chat");
-  await answerDialog(setup.page, "Install");
-  await waitForPi(setup.page, { timeout: 600_000 });
-  await shutDown(setup.app);
-  await world.seedHistory();
+  const vsix = join(paths.cache, "pi-vscode-agent.vsix");
+  let stopScreen;
+  try {
+    await world.writePiProfile(model.baseUrl);
+    stopScreen = await startScreen();
+  } catch (error) {
+    model.stop();
+    throw error;
+  }
+  let showcaseReady = false;
 
   return {
-    /** Opens VS Code with Pi running, its new chats defaulting to the scene's model. */
-    async open(scene) {
-      if (scene) await world.setPiDefaults(scene);
-      const opened = await launch(world.folder);
-      await waitForPi(opened.page);
-      return { ...opened, close: () => shutDown(opened.app) };
+    async openShowcase(conversation) {
+      if (!showcaseReady) {
+        log("Setting up Pi for the showcase");
+        await world.writeVsCodeSettings();
+        installExtension(vsix);
+        const setup = await openWorkspace(undefined, setUpChat);
+        await setup.close();
+        await world.seedHistory();
+        showcaseReady = true;
+      }
+      if (conversation) await world.setPiDefaults(conversation);
+      return openWorkspace(undefined, (page) => waitForPi(page, { needsModels: true }));
+    },
+    /** Start each tutorial without another clip's chats, sign-ins, or configured hosts. */
+    async openTutorial(name, { coldStart = false, managed = true, seedChats = false }) {
+      const userData = join(paths.work, name);
+      await world.writeVsCodeSettings({ userData, managed });
+      installExtension(vsix, userData);
+      return openWorkspace({ userData, enableApi: !coldStart }, async (page) => {
+        if (coldStart) await waitForPi(page, { running: false });
+        else await setUpChat(page);
+        if (seedChats) await world.seedHistory(userData);
+      });
     },
     close() {
       model.stop();

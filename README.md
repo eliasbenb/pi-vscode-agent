@@ -67,26 +67,52 @@ _Note: for testers (unstable), the extension is also automatically built against
 
 ### Set up Chat
 
-1. Open a VS Code workspace and click the Pi icon in the status bar, and choose **Set Up Chat** (or use the command palette and run **Pi: Set Up Chat**).
-2. The first time, let Pi enable the Chat API, then quit and reopen VS Code. Pi finishes setting up the workspace when its window comes back.
-3. Approve the Pi runtime installation. The prompt might also ask you to download a managed Node.js runtime if it's not already in PATH.
-4. In the Chat Sessions page, select **Pi [workspace-name]** in the agent picker.
-5. Select a model (requires [Pi setup](#set-up-pi)) and start chatting.
+1. Open your workspace and run **Pi: Set Up Chat** from the Command Palette, or click the Pi icon in the status bar and choose **Set Up Chat**.
+2. If prompted, allow Pi to enable the Chat API, then quit and reopen VS Code. Setup resumes when the workspace reopens.
+3. Approve the runtime install. On supported hosts without a usable Node.js and npm, the prompt also asks to download a private copy.
+4. [Connect a model provider](#set-up-pi).
+5. In Chat, select **Pi [workspace-name]** in the agent picker, then choose a model and start chatting.
+
+<details>
+<summary>📺 Watch: Set up Chat</summary>
+
+![Enable the Chat API, install Pi, and find it in the agent picker](https://raw.githubusercontent.com/eliasbenb/pi-vscode-agent/demos/demo-setup-chat.gif)
+
+</details>
 
 ### Set up Pi
 
-By default, the extension manages Pi's profile for you, so you sign in once and every host uses it.
+**For most users:** Run **Pi: Sign In**, choose a provider, and complete the sign-in. You can also choose **Open Pi and run /login myself** to perform the sign-in manually. Close the login terminal when you're done so the extension can save your sign-in. The managed profile stores credentials in VS Code's secret storage and shares them across your workspaces, including remotes.
 
-- **Sign in:** Run **Pi: Sign In** and choose a provider, or choose **Open Pi and run /login myself**. When you exit Pi, the extension saves the sign-in in VS Code's secret storage on your computer. Pi on each host asks VS Code for it and never writes it to disk there. **Pi: Sign Out** removes one.
-- **Settings and models:** Run **Pi: Edit Profile** to edit the managed `settings.json` or `models.json`. They're stored with your VS Code user data on your computer and copied to each host when Pi starts. Changes Pi makes to them on a host don't carry over.
-- **Use environment variables:** Set the provider's variables in the environment VS Code uses to launch Pi.
-- **Use your own Pi profile instead:** Set `piAgent.profileDirectory` to the absolute path of a Pi profile on the machine running Pi. Pi then uses that profile's credentials, settings, extensions, and skills, as it does in a terminal, and the managed profile is ignored.
+**Already have credentials or a Pi profile?**
+
+- **Import a copy:** Run **Pi: Import Profile** and select your Pi profile folder (usually `~/.pi/agent`). This replaces the managed profile's sign-ins, `settings.json`, and `models.json`. It doesn't copy chats, skills, or extensions.
+- **Use your existing profile in place:** Set `piAgent.profileDirectory` to the profile's absolute path on the machine running the workspace, including inside WSL, a container, or over SSH. Pi uses that profile's credentials, settings, skills, and extensions instead of the managed profile.
+- **Use environment variables:** Set your provider's variables in the environment VS Code uses to start Pi on the workspace host. You can skip **Pi: Sign In** for that provider.
+
+**To change Pi settings or add custom models**, run **Pi: Edit Profile** and choose `settings.json` or `models.json`. For the managed profile, edits are copied to each host when Pi starts; changes made by Pi on a host aren't synced back.
+
+Run **Pi: Restart Host** after signing in, importing or switching profiles, or editing settings so the changes reach Chat.
+
+<details>
+<summary>📺 Watch: Set up Pi</summary>
+
+![Sign in to a model provider and restart Pi to load the model picker](https://raw.githubusercontent.com/eliasbenb/pi-vscode-agent/demos/demo-setup-pi.gif)
+
+</details>
 
 ### Set up Agents (optional)
 
 1. In the project window, run **Pi: Set Up Agents Window** and choose **Copy URL and Open Agents**.
 2. In the Agents window, run **Agents: Add Remote Agent Host…**, paste the URL, and use the name shown by Pi. If Agents asks for a folder, pick the project folder on that host.
 3. Keep the workspace's window open. Agents and Chat use the same Pi host, so Agents lists the workspace's chats. If the address or token changes, remove the old entry in Agents and repeat setup. Agents entries are added manually and Pi does not edit them.
+
+<details>
+<summary>📺 Watch: Set up Agents</summary>
+
+![Set up Agents: copy the connection URL, add the host, and find the workspace](https://raw.githubusercontent.com/eliasbenb/pi-vscode-agent/demos/demo-setup-agents.gif)
+
+</details>
 
 ### Commands and settings
 
@@ -125,6 +151,10 @@ mise run package
 ```
 
 Use **Extensions: Install from VSIX…** to install the resulting file, then [set up Chat](#set-up-chat).
+
+### Record the README demos
+
+With Docker running, use `mise run demo` to render all five GIFs and matching MP4s in `demo/out/`. To render only the setup tutorials, run `mise exec -- ./demo/run.sh setup`. The recordings use an isolated VS Code profile and don't need real provider credentials.
 
 ## Release
 

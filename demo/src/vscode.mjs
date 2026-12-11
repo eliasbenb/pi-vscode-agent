@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import { mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { _electron as electron } from "playwright-core";
+import { _electron as electron, errors } from "playwright-core";
 import { EXTENSION_ID, log, paths, SCREEN, VSCODE_VERSION } from "./env.mjs";
 
 const root = join(paths.cache, `vscode-${VSCODE_VERSION}`);
@@ -34,9 +34,9 @@ export async function downloadVsCode() {
   await rm(archive);
 }
 
-export function installExtension(vsix) {
+export function installExtension(vsix, userData = paths.userData) {
   const cli = join(root, "bin", "code");
-  const args = [`--user-data-dir=${paths.userData}`, `--extensions-dir=${paths.extensions}`, "--install-extension"];
+  const args = [`--user-data-dir=${userData}`, `--extensions-dir=${paths.extensions}`, "--install-extension"];
   execFileSync(cli, [...args, vsix], { stdio: "inherit", env: env() });
 }
 
@@ -44,13 +44,13 @@ export function installExtension(vsix) {
  * Opens VS Code on `folder`. Its window fills the screen; windows it opens later wait off-screen until `reveal`
  * brings them in, so nobody sees them half-drawn.
  */
-export async function launch(folder) {
+export async function launch(folder, { userData = paths.userData, enableApi = true } = {}) {
   const app = await electron.launch({
     executablePath: binary,
     args: [
-      `--user-data-dir=${paths.userData}`,
+      `--user-data-dir=${userData}`,
       `--extensions-dir=${paths.extensions}`,
-      `--enable-proposed-api=${EXTENSION_ID}`,
+      ...(enableApi ? [`--enable-proposed-api=${EXTENSION_ID}`] : []),
       "--skip-welcome",
       "--skip-release-notes",
       "--disable-telemetry",
@@ -125,23 +125,39 @@ export async function close(app) {
   } catch {}
 }
 
-/** Runs a command from the palette, straight away; only setup does this, and setup isn't recorded. */
-export async function runCommand(page, title) {
+/** Runs a command from the palette; the tutorials can pause to show it before submitting. */
+export async function runCommand(page, title, beforeSubmit) {
   await page.keyboard.press("F1");
   const input = page.locator(".quick-input-widget input.input");
   await input.fill(`>${title}`);
   await page.locator(".quick-input-list .monaco-list-row", { hasText: title }).first().waitFor();
+  await beforeSubmit?.();
   await input.press("Enter");
 }
 
+/** Tests briefly for optional UI without swallowing failures other than a timeout. */
+export async function appears(locator, timeout) {
+  try {
+    await locator.waitFor({ timeout });
+    return true;
+  } catch (error) {
+    if (error instanceof errors.TimeoutError) return false;
+    throw error;
+  }
+}
+
+export const dialogButton = (page, text) =>
+  page.locator(".monaco-dialog-box .dialog-buttons .monaco-button", { hasText: text }).first();
+
 export async function answerDialog(page, button, timeout = 60_000) {
-  const locator = page.locator(".monaco-dialog-box .dialog-buttons .monaco-button", { hasText: button }).first();
+  const locator = dialogButton(page, button);
   await locator.waitFor({ timeout });
   await locator.click();
 }
 
-/** Waits for Pi's status bar item, which says "Running" once Pi is registered with Chat. */
-export async function waitForPi(page, { running = true, timeout = 120_000 } = {}) {
+/** A host can be registered with Chat before it has any models. */
+export async function waitForPi(page, { running = true, needsModels = false, timeout = 120_000 } = {}) {
   const item = page.locator(`.statusbar-item[id="${EXTENSION_ID}"]`);
-  await (running ? item.and(page.locator('[aria-label^="Pi: Running"]')) : item).waitFor({ timeout });
+  const ready = '[aria-label^="Pi: Running"]' + (needsModels ? "" : ', [aria-label^="Pi: Sign-in needed"]');
+  await (running ? item.and(page.locator(ready)) : item).waitFor({ timeout });
 }
