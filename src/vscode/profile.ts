@@ -1,37 +1,47 @@
-import { mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, realpath, rm, stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import * as vscode from "vscode";
 import { isRecord, PiError } from "#/common";
-import { parseProfileDirectory, PROFILE_CONFIG_FILES, writeProfileConfig } from "#/host/profile";
+import { ifExists } from "#/host/files";
+import { parseProfileDirectory, writeProfileConfig } from "#/host/profile";
 import { type Runtime } from "#/host/runtime";
-import { child, ifPresent } from "#/vscode/desktop";
+import { ifPresent } from "#/vscode/desktop";
 import { chooseLogin } from "#/vscode/login";
-import { ManagedProfile } from "#/vscode/managed-profile";
+import { fileProfileProviders, ManagedProfile } from "#/vscode/managed-profile";
 import { checkEnvironment, checkTrust } from "#/vscode/workspace";
 
 export const PROFILE_SETTING = "piAgent.profileDirectory";
-const PROFILE_EDIT_ACTIONS = [...PROFILE_CONFIG_FILES, "folder", "switch"] as const;
-export type ProfileEditAction = (typeof PROFILE_EDIT_ACTIONS)[number];
 
-export function isProfileEditAction(action: unknown): action is ProfileEditAction {
-  return PROFILE_EDIT_ACTIONS.some((value) => value === action);
+export async function pickHostProfileFolder(title: string, openLabel: string, directory?: string) {
+  checkTrust();
+  const suggested = directory?.trim();
+  const [folder] =
+    (await vscode.window.showOpenDialog({
+      title,
+      openLabel,
+      canSelectFiles: false,
+      canSelectFolders: true,
+      canSelectMany: false,
+      defaultUri: vscode.Uri.file(suggested && isAbsolute(suggested) ? suggested : join(homedir(), ".pi", "agent")),
+    })) ?? [];
+  if (folder && folder.scheme !== "file") throw new PiError("Choose a folder on the current host.");
+  return folder;
 }
 
-export function canRevealProfile(custom: boolean) {
-  return !custom || !vscode.env.remoteName || vscode.env.remoteName === "wsl";
+export function configuredProfile(config = vscode.workspace.getConfiguration()) {
+  const value = config.get<unknown>(PROFILE_SETTING);
+  return typeof value === "string" ? value.trim() : "";
 }
 
 /** The Pi profile piAgent.profileDirectory names, or undefined for the managed profile. */
 export function customProfile() {
-  return parseProfileDirectory(vscode.workspace.getConfiguration().get<string>(PROFILE_SETTING));
+  return parseProfileDirectory(configuredProfile());
 }
 
 const DAY = 86_400_000;
 
 export class ProfileCommands {
-  /** Files open from Edit Profile, so saving one offers a restart. */
-  private readonly editing = new Set<string>();
   /** Throwaway profiles that Pi: Sign In is signing in to. */
   private readonly logins = new Set<string>();
 
@@ -50,18 +60,16 @@ export class ProfileCommands {
     this.ui.notify(`${message} Run Pi: Restart Host to apply it.`);
   }
 
-  watchSaves() {
-    return vscode.workspace.onDidSaveTextDocument((document) => {
-      if (this.editing.has(document.uri.toString())) this.offerRestart("Pi reads its profile when the host starts.");
-    });
+  private async piNode() {
+    if (!(await this.runtime.installed())) throw new PiError("Pi isn't installed here yet. Run Pi: Set Up Chat first.");
+    const tools = await this.runtime.resolveNode(false, this.signal);
+    if (!tools) throw new PiError("Node.js is missing. Run Pi: Restart Host to set it up.");
+    return tools.node;
   }
 
   async signIn() {
     checkEnvironment();
-    if (!(await this.runtime.installed())) throw new PiError("Pi isn't installed here yet. Run Pi: Set Up Chat first.");
-    const tools = await this.runtime.resolveNode(false, this.signal);
-    if (!tools) throw new PiError("Node.js is missing. Run Pi: Restart Host to set it up before signing in.");
-    const { node } = tools;
+    const node = await this.piNode();
     const custom = customProfile();
     if (custom) {
       const login = await this.openLogin(node, custom);
@@ -132,43 +140,49 @@ export class ProfileCommands {
 
   async signOut() {
     checkTrust();
-    if (customProfile())
-      throw new PiError("Pi uses the profile in piAgent.profileDirectory. Sign out with Pi in that profile.");
-    const managed = await ManagedProfile.open(this.context, true);
-    const providers = await managed.providers(this.signal);
+    const custom = customProfile();
+    const target = custom
+      ? { kind: "custom" as const, directory: custom }
+      : { kind: "managed" as const, profile: await ManagedProfile.open(this.context, true) };
+    const providers =
+      target.kind === "custom"
+        ? await fileProfileProviders(vscode.Uri.file(target.directory))
+        : await target.profile.providers(this.signal);
     if (!providers.length) {
       void vscode.window.showInformationMessage("Pi isn't signed in to any provider.");
       return;
     }
     const provider = await vscode.window.showQuickPick(providers, {
       title: "Sign Out",
-      placeHolder: "Choose a provider to sign out of in every workspace",
+      placeHolder: custom
+        ? "Choose a provider to sign out of in this profile"
+        : "Choose a provider to sign out of in every workspace",
     });
     if (!provider) return;
-    await managed.update(
-      (auth) => Object.fromEntries(Object.entries(auth).filter(([id]) => id !== provider)),
-      this.signal,
-    );
+    if (target.kind === "custom") {
+      checkEnvironment();
+      await this.runtime.logout(await this.piNode(), target.directory, provider, this.signal);
+    } else {
+      await target.profile.update(
+        (auth) => Object.fromEntries(Object.entries(auth).filter(([id]) => id !== provider)),
+        this.signal,
+      );
+    }
     this.offerRestart(`Pi signed out of ${provider}.`);
   }
 
   async importProfile() {
-    checkTrust();
-    if (customProfile())
-      throw new PiError(
-        "Pi uses the profile in piAgent.profileDirectory. Clear it to import into the managed profile.",
-      );
-    const [source] =
-      (await vscode.window.showOpenDialog({
-        title: "Import Profile",
-        openLabel: "Import Pi Profile",
-        canSelectFiles: false,
-        canSelectFolders: true,
-        canSelectMany: false,
-        defaultUri: vscode.Uri.file(join(homedir(), ".pi", "agent")),
-      })) ?? [];
+    const source = await pickHostProfileFolder("Import into Managed Profile", "Import Pi Profile", configuredProfile());
     if (!source) return;
     const managed = await ManagedProfile.open(this.context, true);
+    const managedFolders = [this.runtime.managedProfile];
+    if (!vscode.env.remoteName) managedFolders.push(managed.folder.fsPath);
+    const [sourcePath, ...destinations] = await Promise.all([
+      realpath(source.fsPath),
+      ...managedFolders.map((directory) => ifExists(realpath(directory))),
+    ]);
+    if (destinations.includes(sourcePath))
+      throw new PiError("Choose a separate Pi profile, not the managed profile or its host copy.");
     const existing = await managed.providers(this.signal);
     const replace = "Replace";
     const answer = await vscode.window.showWarningMessage(
@@ -179,32 +193,30 @@ export class ProfileCommands {
     if (answer !== replace) return;
     const { files, providers } = await managed.copyFrom(source, this.signal);
     const imported = providers.length ? [...files, `${providers.length} sign-in(s)`] : files;
-    this.offerRestart(`Pi imported ${imported.join(", ")}.`);
+    const message = `Pi imported ${imported.join(", ")} into the managed profile.`;
+    if (configuredProfile()) this.ui.notify(`${message} Clear the profile directory in Pi: Edit Profile to use it.`);
+    else this.offerRestart(message);
   }
 
-  async editProfile(action: ProfileEditAction) {
+  async revealManagedProfile() {
     checkTrust();
-    if (action === "switch") {
-      const command = vscode.env.remoteName ? "workbench.action.openRemoteSettings" : "workbench.action.openSettings";
-      await vscode.commands.executeCommand(command, { query: `@id:${PROFILE_SETTING}` });
-      return;
-    }
-    const custom = customProfile();
-    const folder = custom ? vscode.Uri.file(custom) : (await ManagedProfile.open(this.context, true)).folder;
-    if (action === "folder") {
-      await vscode.workspace.fs.createDirectory(folder);
-      // Pass the managed profile's desktop URI through unchanged, even in a remote window.
-      if (canRevealProfile(Boolean(custom))) await vscode.commands.executeCommand("revealFileInOS", folder);
-      else await vscode.commands.executeCommand("vscode.openFolder", folder, { forceNewWindow: true });
-      return;
-    }
-    const uri = child(folder, action);
-    if (!(await ifPresent(vscode.workspace.fs.stat(uri)))) {
-      await vscode.workspace.fs.createDirectory(folder);
-      await vscode.workspace.fs.writeFile(uri, Buffer.from("{}\n", "utf8"));
-    }
-    this.editing.add(uri.toString());
-    await vscode.commands.executeCommand("vscode.open", uri);
+    const { folder } = await ManagedProfile.open(this.context, true);
+    await vscode.workspace.fs.createDirectory(folder);
+    await vscode.commands.executeCommand("revealFileInOS", folder);
+  }
+
+  async openHostProfile(configured?: string) {
+    checkTrust();
+    const custom = parseProfileDirectory(configured);
+    const folder = vscode.Uri.file(custom ?? this.runtime.managedProfile);
+    const info = await ifPresent(vscode.workspace.fs.stat(folder));
+    if (!info || !(info.type & vscode.FileType.Directory))
+      throw new PiError(
+        custom
+          ? "The configured profile folder doesn't exist on this host."
+          : "The managed profile hasn't been copied to this host yet. Run Pi: Restart Host first.",
+      );
+    await vscode.commands.executeCommand("vscode.openFolder", folder, { forceNewWindow: true });
   }
 
   async dispose() {

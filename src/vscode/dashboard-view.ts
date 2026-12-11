@@ -2,9 +2,17 @@ import { randomBytes } from "node:crypto";
 import * as vscode from "vscode";
 import { COMMANDS, type Command } from "#/commands";
 
-export type DashboardAction = Exclude<Command, "openDashboard"> | "openChat" | "openSettings";
-export const actionLabel = (action: DashboardAction) =>
-  action === "openChat" ? "Open Chat" : action === "openSettings" ? "Open VS Code Settings" : COMMANDS[action];
+const EXTRA_ACTION_LABELS = {
+  openChat: "Open Chat",
+  openSettings: "Open VS Code Settings",
+  chooseProfileFolder: "Choose Folder...",
+  revealManagedProfile: "Reveal Managed Profile",
+  openHostProfile: "Open Host Profile",
+} as const;
+
+const ACTION_LABELS = { ...COMMANDS, ...EXTRA_ACTION_LABELS, importProfile: "Import from Host..." };
+export type DashboardAction = Exclude<Command, "openDashboard" | "editProfile"> | keyof typeof EXTRA_ACTION_LABELS;
+export const actionLabel = (action: DashboardAction) => ACTION_LABELS[action];
 
 const button = (action: DashboardAction) =>
   `<button type="button" data-action="${action}" hidden>${actionLabel(action)}</button>`;
@@ -84,40 +92,53 @@ export function dashboardHtml(webview: vscode.Webview, assets: vscode.Uri) {
 
   <section aria-labelledby="profile-heading">
     <header class="section-header">
-      <h2 id="profile-heading">Profile &amp; sign-in</h2>
+      <h2 id="profile-heading" tabindex="-1">Profile</h2>
+      <span id="profile-mode" class="status" hidden></span>
     </header>
     <div class="row" data-action-group hidden>
       <div>
         <h3>Model providers</h3>
-        <p class="secondary">Manage sign-ins for the providers Pi uses.</p>
+        <p id="profile-credentials" class="secondary"></p>
       </div>
       <div class="actions">
         ${button("signIn")}
         ${button("signOut")}
       </div>
     </div>
-    <form class="row" id="profile-form">
-      <div>
-        <label for="profile-directory">Profile directory</label>
-        <p id="profile-hint" class="secondary">Use an absolute path on the machine running Pi. Leave blank for the managed profile.</p>
-      </div>
-      <div class="control">
-        <div class="field-row">
-          <input id="profile-directory" type="text" placeholder="Managed profile" aria-describedby="profile-hint profile-feedback profile-pending" spellcheck="false" autocomplete="off" disabled>
-          <button id="save-profile" type="submit" disabled>Save</button>
+    <div id="profile-editor" role="group" aria-label="${COMMANDS.editProfile}" hidden>
+      <form class="row" id="profile-form">
+        <div>
+          <label for="profile-directory">Profile directory</label>
+          <p id="profile-hint" class="secondary">Enter an absolute path on this host, or leave it blank to use the managed profile.</p>
         </div>
-        <p id="profile-feedback" class="feedback secondary" data-feedback-for="profile" role="status"></p>
-        <p id="profile-pending" class="feedback secondary" hidden>Restart the host to apply the saved profile.</p>
+        <div class="control">
+          <div class="field-row">
+            <input id="profile-directory" type="text" placeholder="Use managed profile" aria-describedby="profile-hint profile-feedback profile-pending" spellcheck="false" autocomplete="off" disabled>
+            ${button("chooseProfileFolder")}
+            <button id="save-profile" type="submit" disabled>Save</button>
+          </div>
+          <p id="profile-feedback" class="feedback secondary" data-feedback-for="profile" role="status"></p>
+          <p id="profile-pending" class="feedback secondary" hidden>Restart the host to apply the saved profile.</p>
+        </div>
+      </form>
+      <div class="row">
+        <div>
+          <h3>Managed profile</h3>
+          <p class="secondary">Open the original on your desktop, or import settings, models, and sign-ins from this host.</p>
+        </div>
+        <div class="actions">
+          ${button("revealManagedProfile")}
+          ${button("importProfile")}
+        </div>
       </div>
-    </form>
-    <div class="row" data-action-group hidden>
-      <div>
-        <h3>Profile contents</h3>
-        <p class="secondary">Edit settings or models, open the profile folder, or import an existing profile.</p>
-      </div>
-      <div class="actions">
-        ${button("editProfile")}
-        ${button("importProfile")}
+      <div class="row">
+        <div>
+          <h3>Host profile</h3>
+          <p id="host-profile-hint" class="secondary"></p>
+        </div>
+        <div class="actions">
+          ${button("openHostProfile")}
+        </div>
       </div>
     </div>
   </section>
@@ -148,38 +169,6 @@ export function dashboardHtml(webview: vscode.Webview, assets: vscode.Uri) {
     </div>
   </section>
 </main>
-<dialog id="profile-menu" aria-labelledby="profile-menu-heading" aria-describedby="profile-menu-location">
-  <header class="profile-menu-header">
-    <div>
-      <h2 id="profile-menu-heading">${COMMANDS.editProfile}</h2>
-      <p id="profile-menu-location" class="secondary"></p>
-    </div>
-    <button type="button" data-profile-edit="close">Cancel</button>
-  </header>
-  <div class="profile-menu-items">
-    <button type="button" class="profile-menu-file" data-profile-edit="settings.json" autofocus>
-      <span>settings.json</span>
-      <span class="secondary">Default model, thinking level, and other Pi settings</span>
-    </button>
-    <button type="button" class="profile-menu-file" data-profile-edit="models.json">
-      <span>models.json</span>
-      <span class="secondary">Custom providers and models</span>
-    </button>
-    <hr>
-    <button type="button" data-profile-edit="folder">
-      <svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-linejoin="round">
-        <path d="M1.5 12.5v-9h4l1.5 2h6.5v2m-12 5h11l2-5H3.5z"/>
-      </svg>
-      <span id="profile-menu-folder"></span>
-    </button>
-    <button type="button" data-profile-edit="switch">
-      <svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
-        <path d="M2 5h11m-3-3 3 3-3 3m4 3H3m3-3-3 3 3 3"/>
-      </svg>
-      <span id="profile-menu-switch"></span>
-    </button>
-  </div>
-</dialog>
 <script nonce="${nonce}" src="${asset("dashboard.js")}"></script>
 </body>
 </html>`;

@@ -165,14 +165,6 @@
           "when": "workspaceFolderCount > 0"
         },
         {
-          "command": "piAgent.signOut",
-          "when": "!config.piAgent.profileDirectory"
-        },
-        {
-          "command": "piAgent.importProfile",
-          "when": "!config.piAgent.profileDirectory"
-        },
-        {
           "command": "piAgent.deleteSession",
           "when": "piAgent.connected"
         },

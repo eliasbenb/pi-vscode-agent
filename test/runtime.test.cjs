@@ -341,6 +341,18 @@ test(
     }
     assert(await runtime.installed());
     {
+      const profile = path.join(options.cwd, "logout-profile");
+      const authFile = path.join(profile, "auth.json");
+      const keep = { type: "api_key", key: "second-fixture-key" };
+      await mkdir(profile);
+      await writeFile(
+        authFile,
+        JSON.stringify({ "fixture-logout": { type: "api_key", key: "first-fixture-key" }, keep }),
+      );
+      await runtime.logout(node, profile, "fixture-logout", signal);
+      assert.deepEqual(JSON.parse(await readFile(authFile, "utf8")), { keep });
+    }
+    {
       const profileDirectory = path.join(options.cwd, "isolated-pi-profile");
       const directory = path.join(options.history, "sessions");
       await mkdir(directory, { recursive: true });

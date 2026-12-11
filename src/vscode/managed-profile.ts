@@ -34,9 +34,19 @@ async function readProfileConfig(folder: vscode.Uri): Promise<ProfileConfig> {
 }
 
 function parseAuth(text: string): Auth {
-  const value: unknown = JSON.parse(text);
-  if (!isRecord(value)) throw new Error("Pi's credentials must be a JSON object");
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    throw new PiError("Pi's credential file is not valid JSON.");
+  }
+  if (!isRecord(value)) throw new PiError("Pi's credentials must be a JSON object.");
   return value;
+}
+
+export async function fileProfileProviders(folder: vscode.Uri) {
+  const text = await readProfileText(folder, "auth.json");
+  return (text === undefined ? [] : Object.keys(parseAuth(text))).filter((id) => id && !id.startsWith("-")).sort();
 }
 
 function parseStored(text: string | undefined): Stored | undefined {

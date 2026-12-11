@@ -116,6 +116,19 @@ export class Runtime {
       .sort((left, right) => left.name.localeCompare(right.name) || left.id.localeCompare(right.id));
   }
 
+  async logout(node: string, profile: string, provider: string, signal: AbortSignal) {
+    try {
+      await runNode(node, [this.piCli, "auth", "logout", provider], {
+        env: { ...runtimeEnv(node), PI_CODING_AGENT_DIR: profile, PI_OFFLINE: "1" },
+        windowsHide: true,
+        signal: AbortSignal.any([signal, AbortSignal.timeout(20_000)]),
+      });
+    } catch {
+      signal.throwIfAborted();
+      throw new PiError("Pi couldn't sign out of this profile. Try signing out from Pi directly.");
+    }
+  }
+
   withInstallation<T>(signal: AbortSignal, work: (signal: AbortSignal) => Promise<T>) {
     const busy = "Another Pi window is using this install. Wait a moment and try again.";
     return withLock(join(this.storage, "installation"), signal, busy, work);

@@ -82,11 +82,7 @@ class PiExtension {
       notify: (message) => this.commandNotice(vscode.window.showInformationMessage, message),
       report: (error) => this.report(error),
     });
-    this.dashboard = new PiDashboard(
-      context.extensionUri,
-      () => this.windowState(),
-      (action) => this.enqueue(() => this.profiles.editProfile(action)),
-    );
+    this.dashboard = new PiDashboard(context.extensionUri, () => this.windowState(), this.profiles);
   }
 
   activate() {
@@ -101,7 +97,7 @@ class PiExtension {
       command("setUpAgents", () => this.agentsWindow()),
       command("signIn", () => this.profiles.signIn()),
       command("signOut", () => this.profiles.signOut()),
-      command("editProfile", async () => this.dashboard.openProfileMenu()),
+      command("editProfile", async () => this.dashboard.openProfile()),
       command("importProfile", () => this.profiles.importProfile()),
       command("restartHost", () => this.connect("restart")),
       command("reinstallRuntime", () => this.connect("update")),
@@ -109,7 +105,6 @@ class PiExtension {
       command("deleteSession", () => pickAndDeleteSession(this.chatHost())),
       command("showDiagnostics", () => this.diagnostics()),
       command("disconnect", () => this.disconnectWorkspace()),
-      this.profiles.watchSaves(),
       vscode.workspace.onDidChangeWorkspaceFolders(() => {
         const connection = this.connection;
         if (connection && !hasFolder(connection.folder))

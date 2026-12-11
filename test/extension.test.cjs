@@ -299,110 +299,154 @@ test("Restart Host refreshes the desktop profile tree on SSH without touching ho
   );
 });
 
-async function chooseProfileAction(action) {
+async function openProfile() {
   await run("editProfile");
   const panel = state.panels.at(-1);
-  assert(panel.messages.at(-1).profileMenu);
-  panel.receive({ type: "profileMenu", action });
-  await until(() => !panel.messages.at(-1).profileMenu && !panel.messages.at(-1).busy);
+  assert(panel.messages.at(-1).profileFocus > 0);
   return panel;
 }
 
-test("Edit Profile opens a searchless menu and edits the original managed files from SSH", async (t) => {
-  vscode.env.remoteName = "ssh-remote";
-  const execute = t.mock.method(vscode.commands, "executeCommand");
-  extension.activate(context());
+async function dashboardAction(panel, action) {
+  const before = panel.messages.length;
+  panel.receive({ type: "action", action });
+  await until(() => panel.messages.length > before && !panel.messages.at(-1).busy);
+}
 
-  const panel = await chooseProfileAction("settings.json");
-  const [, menu] = panel.webview.html.match(/<dialog id="profile-menu"[^>]*>([\s\S]*?)<\/dialog>/);
-  assert.doesNotMatch(menu, /<input\b|Browse Profile/);
+test("Edit Profile focuses inline configuration with import inside it and no file shortcuts", async () => {
+  vscode.workspace.workspaceFolders = [await folder("profile-ui")];
+  extension.activate(context());
+  const panel = await openProfile();
+  const [, profile] = panel.webview.html.match(/<section aria-labelledby="profile-heading">([\s\S]*?)<\/section>/);
+  const [signIns, edit] = profile.split('<div id="profile-editor"');
+  assert.match(signIns, /<h2 id="profile-heading" tabindex="-1">Profile<\/h2>/);
   assert.deepEqual(
-    Array.from(menu.matchAll(/data-profile-edit="([^"]+)"/g), ([, action]) => action),
-    ["close", "settings.json", "models.json", "folder", "switch"],
+    Array.from(signIns.matchAll(/data-action="([^"]+)"/g), ([, action]) => action),
+    ["signIn", "signOut"],
   );
-  const [files, actions] = menu.split("<hr>");
-  assert.doesNotMatch(files, /<svg\b/);
-  assert.equal([...actions.matchAll(/<svg\b/g)].length, 2);
-
-  assert.equal(await chooseProfileAction("models.json"), panel);
-  for (const file of ["settings.json", "models.json"]) {
-    const uri = Uri.joinPath(Uri.parse(DESKTOP_FOLDER), "profile", file);
-    assert(
-      execute.mock.calls.some(
-        ({ arguments: [id, target] }) => id === "vscode.open" && target.toString() === uri.toString(),
-      ),
-    );
-    assert.equal(await fs.readFile(uri.fsPath, "utf8"), "{}\n");
-  }
+  assert.deepEqual(
+    Array.from(edit.matchAll(/data-action="([^"]+)"/g), ([, action]) => action),
+    ["chooseProfileFolder", "revealManagedProfile", "importProfile", "openHostProfile"],
+  );
+  assert.doesNotMatch(profile, /<dialog\b|settings\.json|models\.json/);
+  assert.match(edit, /<input id="profile-directory"/);
+  assert.match(edit, /<h3>Managed profile<\/h3>/);
+  assert.match(edit, /<h3>Host profile<\/h3>/);
+  assert.equal(await openProfile(), panel);
+  assert.equal(panel.messages.at(-1).profileFocus, 2);
   assert.deepEqual(state.errors, []);
 });
 
-test("Edit Profile can be dismissed without opening or creating files", async () => {
-  extension.activate(context());
-  const panel = await chooseProfileAction("close");
-  panel.receive({ type: "profileMenu", action: "settings.json" });
-  assert(!state.executed.includes("vscode.open"));
-  assert(!state.executed.includes("workbench.action.openApplicationSettingsJson"));
-  assert.deepEqual(state.errors, []);
-});
-
-test("Edit Profile reveals the original managed profile on the desktop from an SSH window", async (t) => {
+test("profile actions distinguish the original on the desktop from the copy on SSH", async (t) => {
   vscode.env.remoteName = "ssh-remote";
   const execute = t.mock.method(vscode.commands, "executeCommand");
-  extension.activate(context({ machine: "ssh" }));
+  const window = context({ machine: "ssh" });
+  const copy = Uri.joinPath(window.globalStorageUri, "profile");
+  await fs.mkdir(copy.fsPath, { recursive: true });
+  extension.activate(window);
+  const panel = await openProfile();
 
-  await chooseProfileAction("folder");
+  await dashboardAction(panel, "revealManagedProfile");
+  await dashboardAction(panel, "openHostProfile");
 
-  const reveal = execute.mock.calls.find(({ arguments: [id] }) => id === "revealFileInOS");
-  const profile = Uri.joinPath(Uri.parse(DESKTOP_FOLDER), "profile");
-  assert.equal(reveal?.arguments[1].toString(), profile.toString());
-  assert((await fs.stat(profile.fsPath)).isDirectory());
+  const source = Uri.joinPath(Uri.parse(DESKTOP_FOLDER), "profile");
+  assert.deepEqual(execute.mock.calls.find(({ arguments: [id] }) => id === "revealFileInOS")?.arguments, [
+    "revealFileInOS",
+    source,
+  ]);
+  assert.deepEqual(execute.mock.calls.find(({ arguments: [id] }) => id === "vscode.openFolder")?.arguments, [
+    "vscode.openFolder",
+    copy,
+    { forceNewWindow: true },
+  ]);
+  assert((await fs.stat(source.fsPath)).isDirectory());
   assert.deepEqual(state.errors, []);
 });
 
-for (const remote of [undefined, "wsl", "ssh-remote"]) {
-  test(`Edit Profile opens the configured profile folder in ${remote ?? "a local window"}`, async (t) => {
-    vscode.env.remoteName = remote;
-    const custom = path.join(root, "custom", remote ?? "local");
-    state.settings.set("piAgent.profileDirectory", custom);
-    const execute = t.mock.method(vscode.commands, "executeCommand");
-    const isSsh = remote === "ssh-remote";
-    extension.activate(context());
+test("choosing a profile directory on WSL fills the field without saving until asked", async (t) => {
+  vscode.env.remoteName = "wsl";
+  const source = (await folder("wsl-profile")).uri;
+  const pick = t.mock.method(vscode.window, "showOpenDialog", async () => [source]);
+  extension.activate(context());
+  const panel = await openProfile();
 
-    const panel = await chooseProfileAction("folder");
-    assert.equal(
-      panel.messages.find(({ profileMenu }) => profileMenu)?.profileMenu.folder,
-      isSsh ? "Open Profile Folder in VS Code" : "Reveal Profile Folder in File Explorer",
-    );
+  await dashboardAction(panel, "chooseProfileFolder");
+  assert.equal(
+    pick.mock.calls[0].arguments[0].defaultUri.toString(),
+    Uri.file(path.join(os.homedir(), ".pi", "agent")).toString(),
+  );
+  assert.deepEqual(
+    panel.messages.find(({ type }) => type === "profilePath"),
+    { type: "profilePath", path: source.fsPath },
+  );
+  assert(!state.settings.has("piAgent.profileDirectory"));
+  panel.receive({ type: "profile", value: source.fsPath });
+  await until(() => panel.messages.at(-1).profile === source.fsPath && !panel.messages.at(-1).busy);
+  assert.equal(state.settings.get("piAgent.profileDirectory"), source.fsPath);
+  assert(!state.workspaceSettings.has("piAgent.profileDirectory"));
+});
 
-    const command = isSsh ? "vscode.openFolder" : "revealFileInOS";
-    const open = execute.mock.calls.find(({ arguments: [id] }) => id === command);
-    assert.equal(open?.arguments[1].toString(), Uri.file(custom).toString());
-    if (isSsh) assert.deepEqual(open.arguments[2], { forceNewWindow: true });
-    assert((await fs.stat(custom)).isDirectory());
-    assert.deepEqual(state.errors, []);
-  });
-}
+test("import copies host settings to the managed profile without changing the configured profile", async (t) => {
+  vscode.env.remoteName = "ssh-remote";
+  const source = (await folder("ssh-import")).uri;
+  await fs.writeFile(path.join(source.fsPath, "settings.json"), '{"defaultModel":"from-host"}');
+  state.settings.set("piAgent.profileDirectory", source.fsPath);
+  const pick = t.mock.method(vscode.window, "showOpenDialog", async () => [source]);
+  extension.activate(context());
+  const panel = await openProfile();
 
-for (const remote of [undefined, "wsl", "dev-container", "ssh-remote"]) {
-  test(`Switch Profile opens the profile setting in ${remote ?? "a local window"}`, async (t) => {
-    vscode.env.remoteName = remote;
-    const execute = t.mock.method(vscode.commands, "executeCommand");
-    extension.activate(context());
+  await dashboardAction(panel, "importProfile");
+  assert.equal(pick.mock.calls[0].arguments[0].defaultUri.toString(), source.toString());
+  const settings = Uri.joinPath(Uri.parse(DESKTOP_FOLDER), "profile", "settings.json");
+  assert.equal(await fs.readFile(settings.fsPath, "utf8"), '{"defaultModel":"from-host"}');
+  assert.equal(state.settings.get("piAgent.profileDirectory"), source.fsPath);
+  assert.match(state.messages.at(-1).text, /into the managed profile/);
+  assert.deepEqual(state.errors, []);
+});
 
-    await chooseProfileAction("switch");
+test("a WSL profile picker doesn't accept a folder on the desktop", async (t) => {
+  vscode.env.remoteName = "wsl";
+  t.mock.method(vscode.window, "showOpenDialog", async () => [Uri.parse("vscode-local:///desktop/profile")]);
+  extension.activate(context());
+  const panel = await openProfile();
 
-    const command = remote ? "workbench.action.openRemoteSettings" : "workbench.action.openSettings";
-    const calls = execute.mock.calls.filter(
-      ({ arguments: [id] }) => id === "workbench.action.openSettings" || id === "workbench.action.openRemoteSettings",
-    );
-    assert.deepEqual(
-      calls.map((call) => call.arguments),
-      [[command, { query: "@id:piAgent.profileDirectory" }]],
-    );
-    assert.deepEqual(state.errors, []);
-  });
-}
+  await dashboardAction(panel, "chooseProfileFolder");
+
+  assert.equal(panel.messages.at(-1).feedback.scope, "profile");
+  assert.match(panel.messages.at(-1).feedback.text, /folder on the current host/);
+  assert(!panel.messages.some(({ type }) => type === "profilePath"));
+  assert(!state.settings.has("piAgent.profileDirectory"));
+});
+
+test("import refuses the managed host copy before asking to replace sign-ins", async (t) => {
+  vscode.env.remoteName = "ssh-remote";
+  const window = context({ machine: "self-import" });
+  const source = Uri.joinPath(window.globalStorageUri, "profile");
+  await fs.mkdir(source.fsPath, { recursive: true });
+  t.mock.method(vscode.window, "showOpenDialog", async () => [source]);
+  extension.activate(window);
+
+  await dashboardAction(await openProfile(), "importProfile");
+
+  assert.match(state.errors.at(-1), /not the managed profile or its host copy/);
+  assert(!state.messages.some(({ options }) => options?.modal));
+});
+
+test("sign out from a custom profile uses Pi's logout command on this host", async (t) => {
+  vscode.env.remoteName = "ssh-remote";
+  const custom = (await folder("custom-logout")).uri.fsPath;
+  await fs.writeFile(path.join(custom, "auth.json"), '{"example":{"type":"api_key","key":"fixture"}}');
+  state.settings.set("piAgent.profileDirectory", custom);
+  const logout = t.mock.method(runtime.Runtime.prototype, "logout", async () => {});
+  state.pick = async (providers) => providers[0];
+  extension.activate(context());
+  const panel = await openProfile();
+
+  await dashboardAction(panel, "signOut");
+
+  assert.deepEqual(logout.mock.calls[0].arguments.slice(0, 3), [process.execPath, custom, "example"]);
+  assert.match(state.messages.at(-1).text, /Pi signed out of example/);
+  assert.deepEqual(state.errors, []);
+});
 
 test("startup without models points to Sign In in the status bar without a toast", async () => {
   vscode.workspace.workspaceFolders = [await folder("no-models")];
@@ -440,7 +484,6 @@ test("the status item opens one dashboard, with live status and the existing com
   };
   assert.deepEqual(sectionActions("host"), ["openChat", "restartHost"]);
   assert.deepEqual(sectionActions("workspace"), ["setUp", "setUpAgents", "configurePorts"]);
-  assert.deepEqual(sectionActions("profile"), ["signIn", "signOut", "editProfile", "importProfile"]);
   assert.deepEqual(sectionActions("maintenance"), [
     "showDiagnostics",
     "reinstallRuntime",
@@ -461,11 +504,6 @@ test("the status item opens one dashboard, with live status and the existing com
   assert(latest().feedback.error);
   assert(!state.executed.includes("workbench.action.quit"));
 
-  panel.receive({ type: "action", action: "editProfile" });
-  await until(() => latest().profileMenu && !latest().busy);
-  panel.receive({ type: "profileMenu", action: "close" });
-  await until(() => !latest().profileMenu && !latest().busy);
-
   state.modelCount = 0;
   panel.receive({ type: "action", action: "setUp" });
   await until(() => latest().primary?.action === "signIn" && !latest().busy);
@@ -482,8 +520,9 @@ test("the status item opens one dashboard, with live status and the existing com
   assert.equal(state.panels.length, 2);
 });
 
-test("inline settings use the right scopes, validate paths, and report when a restart is needed", async () => {
+test("inline settings keep the running profile separate from a pending change", async (t) => {
   vscode.workspace.workspaceFolders = [await folder("settings")];
+  const execute = t.mock.method(vscode.commands, "executeCommand");
   state.settings.set("piAgent.autoStart", false);
   extension.activate(context());
   await run("setUp");
@@ -511,8 +550,16 @@ test("inline settings use the right scopes, validate paths, and report when a re
   await until(() => latest().profile === custom && !latest().busy);
   assert.equal(state.settings.get("piAgent.profileDirectory"), custom);
   assert(latest().profilePending);
-  assert(!latest().actions.includes("signOut"));
+  assert(latest().actions.includes("signOut"));
+  assert.equal(latest().hostProfile, undefined, "the running host still uses the managed copy");
   assert.deepEqual(state.messages, [], "restart guidance stays in the dashboard");
+  await dashboardAction(panel, "openHostProfile");
+  const open = execute.mock.calls.find(({ arguments: [id] }) => id === "vscode.openFolder");
+  assert.deepEqual(open?.arguments, [
+    "vscode.openFolder",
+    Uri.file(path.join(root, "global", "profile")),
+    { forceNewWindow: true },
+  ]);
   panel.receive({ type: "profile", value: "" });
   await until(() => latest().profile === "" && !latest().busy);
   assert.equal(latest().profilePending, false);

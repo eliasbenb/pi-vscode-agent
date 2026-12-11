@@ -8,8 +8,8 @@ const actions = [...document.querySelectorAll("[data-action]")];
 const actionLabels = new Map(actions.map((button) => [button, button.textContent]));
 const groups = document.querySelectorAll("[data-action-group]");
 const feedback = document.querySelectorAll("[data-feedback-for]");
-const profileMenu = byId("profile-menu");
-const profileActions = profileMenu.querySelectorAll("[data-profile-edit]");
+const profileEditor = byId("profile-editor");
+const profileHeading = byId("profile-heading");
 let state;
 let busy = true;
 
@@ -18,7 +18,6 @@ function updateControls() {
   profile.disabled = busy || !state?.canEditProfile;
   save.disabled = profile.disabled || profile.value === state.profile;
   for (const button of actions) button.disabled = busy;
-  for (const button of profileActions) button.disabled = busy;
 }
 
 function send(message) {
@@ -31,13 +30,6 @@ function send(message) {
 for (const button of actions) {
   button.addEventListener("click", () => send({ type: "action", action: button.dataset.action }));
 }
-for (const button of profileActions) {
-  button.addEventListener("click", () => send({ type: "profileMenu", action: button.dataset.profileEdit }));
-}
-profileMenu.addEventListener("cancel", (event) => {
-  event.preventDefault();
-  send({ type: "profileMenu", action: "close" });
-});
 autoStart.addEventListener("change", () => send({ type: "autoStart", value: autoStart.value }));
 profile.addEventListener("input", updateControls);
 byId("profile-form").addEventListener("submit", (event) => {
@@ -45,15 +37,18 @@ byId("profile-form").addEventListener("submit", (event) => {
   if (!save.disabled) send({ type: "profile", value: profile.value });
 });
 
-function renderProfileMenu(menu) {
-  if (!menu) {
-    if (profileMenu.open) profileMenu.close();
-    return;
-  }
-  byId("profile-menu-location").textContent = menu.location;
-  byId("profile-menu-folder").textContent = menu.folder;
-  byId("profile-menu-switch").textContent = menu.switch;
-  if (!busy && !profileMenu.open) profileMenu.showModal();
+function renderProfile(focus) {
+  const custom = Boolean(state.profile);
+  profileEditor.hidden = !state.canEditProfile;
+  setNotice("profile-mode", custom ? "Custom profile" : "Managed profile");
+  byId("profile-credentials").textContent = custom
+    ? "Sign-ins belong to the custom profile on this host."
+    : "Managed sign-ins are shared across workspaces.";
+  byId("host-profile-hint").textContent = state.hostProfile
+    ? "Open the custom profile Pi uses on this host in a new VS Code window."
+    : "Open the copy on this host in a new VS Code window. Changes here don't sync back to your desktop.";
+  byId("profile-pending").hidden = !state.profilePending;
+  if (focus && state.canEditProfile) profileHeading.focus();
 }
 
 function setNotice(id, text) {
@@ -63,7 +58,13 @@ function setNotice(id, text) {
 }
 
 window.addEventListener("message", ({ data }) => {
+  if (data?.type === "profilePath") {
+    profile.value = data.path;
+    updateControls();
+    return;
+  }
   if (data?.type !== "state") return;
+  const focusProfile = data.profileFocus > (state?.profileFocus ?? 0);
   // Don't overwrite a directory someone is typing during an unrelated host update.
   if (!state || profile.value === state.profile || profile.value.trim() === data.profile) profile.value = data.profile;
   state = data;
@@ -97,7 +98,6 @@ window.addEventListener("message", ({ data }) => {
   for (const group of groups) group.hidden = !group.querySelector("button:not([hidden])");
   autoStart.value = state.autoStart;
   byId("auto-start-inherited").textContent = `Use inherited setting (${state.inheritedAutoStart ? "on" : "off"})`;
-  byId("profile-pending").hidden = !state.profilePending;
   for (const notice of feedback) {
     const message = notice.dataset.feedbackFor === state.feedback?.scope ? state.feedback : undefined;
     notice.classList.toggle("error", Boolean(message?.error));
@@ -105,7 +105,7 @@ window.addEventListener("message", ({ data }) => {
     if (notice.textContent !== text) notice.textContent = text;
   }
   updateControls();
-  renderProfileMenu(state.profileMenu);
+  renderProfile(focusProfile);
 });
 
 vscode.postMessage({ type: "ready" });
