@@ -665,6 +665,47 @@ test("a multi-root workspace starts chats in the folder the person picks; an unt
   assert.equal(hosts.length, 1);
 });
 
+test("automatic forwarding requests the Pi label and uses VS Code's assigned local port", async (t) => {
+  vscode.env.remoteName = "wsl";
+  vscode.workspace.workspaceFolders = [await folder("labeled-forward")];
+  const open = t.mock.method(vscode.workspace, "openTunnel", async ({ remoteAddress }) => ({
+    remoteAddress,
+    localAddress: { host: "localhost", port: 32415 },
+    privacy: "private",
+  }));
+  const fallback = t.mock.method(vscode.env, "asExternalUri");
+  extension.activate(context());
+
+  await run("setUp");
+
+  assert.deepEqual(
+    open.mock.calls.map(({ arguments: args }) => args),
+    [[{ remoteAddress: { host: "127.0.0.1", port: 31415 }, label: "Pi", privacy: "private" }]],
+  );
+  assert.equal(fallback.mock.callCount(), 0);
+  assert.deepEqual(state.registered, [{ name: "labeled-forward", address: "localhost:32415", connectionToken: TOKEN }]);
+  assert.deepEqual(state.errors, []);
+});
+
+test("automatic forwarding refuses a public tunnel without reusing it through the URI resolver", async (t) => {
+  vscode.env.remoteName = "ssh-remote";
+  vscode.workspace.workspaceFolders = [await folder("public-forward")];
+  t.mock.method(vscode.workspace, "openTunnel", async ({ remoteAddress }) => ({
+    remoteAddress,
+    localAddress: "localhost:32415",
+    privacy: "public",
+  }));
+  const fallback = t.mock.method(vscode.env, "asExternalUri");
+  extension.activate(context());
+
+  await run("setUp");
+
+  assert.equal(fallback.mock.callCount(), 0);
+  assert.deepEqual(state.registered, []);
+  assert.match(state.errors.at(-1), /port forward isn't private/);
+  assert.equal(hosts[0].stopped, true);
+});
+
 test("a remote window whose forward can't be restored stays out of Chat and stops its host", async () => {
   vscode.env.remoteName = "ssh-remote";
   vscode.workspace.workspaceFolders = [await folder("ssh-project")];

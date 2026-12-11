@@ -54,14 +54,12 @@ test("a message's command mentions become its buttons, once each and in order", 
   assert.deepEqual(mentionedCommands("Run Agents: Add Remote Agent Host."), []);
 });
 
-test("the extension runs where the workspace is and uses one proposed API, which CI publishes with", () => {
+test("the extension runs where the workspace is and CI allows its declared API proposals", () => {
   assert.deepEqual(manifest.extensionKind, ["workspace"]);
   // The Agents window connects to the host itself.
   assert.equal(manifest.capabilities.agentsWindow.supported, false);
-  assert.deepEqual(manifest.enabledApiProposals, [PROPOSAL]);
+  assert.deepEqual(manifest.enabledApiProposals, [PROPOSAL, "tunnels"]);
   const ci = readFileSync(path.join(root, ".github", "workflows", "ci.yml"), "utf8");
-  assert.deepEqual(
-    [...ci.matchAll(/--allow-proposed-apis (\S+)/g)].map(([, proposal]) => proposal),
-    [PROPOSAL],
-  );
+  const proposals = /--allow-proposed-apis ([\w ]+) --packagePath/.exec(ci)?.[1];
+  assert.deepEqual(proposals?.split(/ +/), manifest.enabledApiProposals);
 });

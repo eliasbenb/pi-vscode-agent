@@ -22,29 +22,37 @@ export function directEndpoint(port: number, method: "direct" | "manual"): Edito
   return { address: `${LOOPBACK}:${port}`, port, method };
 }
 
+export async function waitForForward<T>(request: () => PromiseLike<T>, signal: AbortSignal): Promise<T | undefined> {
+  const timeout = new AbortController();
+  const wait = AbortSignal.any([timeout.signal, signal]);
+  try {
+    signal.throwIfAborted();
+    const result = await Promise.race([
+      Promise.resolve()
+        .then(request)
+        .catch(() => undefined),
+      sleep(5000, undefined, { signal: wait }).catch(() => undefined),
+    ]);
+    signal.throwIfAborted();
+    return result;
+  } finally {
+    timeout.abort();
+  }
+}
+
+/** The forward must be a direct HTTP loopback listener, not a URL with a path, token, or proxy. */
+export function forwardedEndpoint(uri: string): EditorEndpoint | undefined {
+  const authority = /^http:\/\/([^/]+)\/?$/i.exec(uri)?.[1];
+  const endpoint = authority && parseLoopback(authority);
+  if (endpoint) return { ...endpoint, method: "vscode" };
+}
+
 export async function resolveForwardedEndpoint(
   port: number,
   resolveExternalUri: (uri: string) => PromiseLike<string>,
   signal: AbortSignal,
 ): Promise<EditorEndpoint | undefined> {
   // VS Code forwards 0.0.0.0 as the remote's loopback. If it echoes the address back, nothing was forwarded.
-  const timeout = new AbortController();
-  const wait = AbortSignal.any([timeout.signal, signal]);
-  try {
-    signal.throwIfAborted();
-    // The resolver never sees the token, and only a plain loopback forward is accepted.
-    const resolved = await Promise.race([
-      Promise.resolve()
-        .then(() => resolveExternalUri(`http://0.0.0.0:${port}/`))
-        .catch(() => undefined),
-      sleep(5000, undefined, { signal: wait }).catch(() => undefined),
-    ]);
-    signal.throwIfAborted();
-    if (!resolved) return;
-    const authority = /^http:\/\/([^/]+)\/?$/i.exec(resolved)?.[1];
-    const endpoint = authority && parseLoopback(authority);
-    if (endpoint) return { ...endpoint, method: "vscode" };
-  } finally {
-    timeout.abort();
-  }
+  const resolved = await waitForForward(() => resolveExternalUri(`http://0.0.0.0:${port}/`), signal);
+  return resolved ? forwardedEndpoint(resolved) : undefined;
 }

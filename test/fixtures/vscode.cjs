@@ -175,6 +175,9 @@ function fakeVscode(desktop) {
       },
     },
     workspace: {
+      async openTunnel() {
+        throw new Error("Tunnel API is unavailable");
+      },
       isTrusted: true,
       workspaceFolders: [],
       workspaceFile: undefined,

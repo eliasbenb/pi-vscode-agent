@@ -168,4 +168,4 @@ jobs:
             --pattern '*.vsix' --dir "$RUNNER_TEMP/vsix"
 
       - name: Publish VSIX
-        run: mise exec -- pnpm exec vsce publish --oidc --allow-proposed-apis remoteAgentHost --packagePath "$RUNNER_TEMP/vsix/"*.vsix
+        run: mise exec -- pnpm exec vsce publish --oidc --allow-proposed-apis remoteAgentHost tunnels --packagePath "$RUNNER_TEMP/vsix/"*.vsix

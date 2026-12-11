@@ -205,6 +205,7 @@
     }
   },
   "enabledApiProposals": [
-    "remoteAgentHost"
+    "remoteAgentHost",
+    "tunnels"
   ]
 }
