@@ -3,9 +3,9 @@ import { commandId } from "#/commands";
 import { isRecord, PiError } from "#/common";
 import { parseProfileDirectory } from "#/host/profile";
 import { actionLabel, dashboardHtml, type DashboardAction } from "#/vscode/dashboard-view";
-import { PROFILE_SETTING } from "#/vscode/profile";
+import { canRevealProfile, isProfileEditAction, PROFILE_SETTING, type ProfileEditAction } from "#/vscode/profile";
 import { describeStatus, hostDetails, STALE_AGENTS_LINK, type WindowState } from "#/vscode/status";
-import { AUTO_START_SETTING, environmentLabel } from "#/vscode/workspace";
+import { AUTO_START_SETTING, checkTrust, environmentLabel } from "#/vscode/workspace";
 
 type Feedback = { scope: "action" | "autoStart" | "profile"; text: string; error?: boolean };
 
@@ -13,11 +13,13 @@ type Feedback = { scope: "action" | "autoStart" | "profile"; text: string; error
 export class PiDashboard implements vscode.Disposable {
   private panel?: vscode.WebviewPanel;
   private busy = false;
+  private profileMenuOpen = false;
   private feedback?: Feedback;
 
   constructor(
     private readonly extensionUri: vscode.Uri,
     private readonly windowState: () => WindowState,
+    private readonly editProfile: (action: ProfileEditAction) => Promise<void>,
   ) {}
 
   get visible() {
@@ -35,11 +37,19 @@ export class PiDashboard implements vscode.Disposable {
     panel.iconPath = vscode.Uri.joinPath(assets, "icon.png");
     panel.onDidDispose(() => {
       this.panel = undefined;
+      this.profileMenuOpen = false;
       this.feedback = undefined;
     });
     panel.onDidChangeViewState(() => this.render());
     panel.webview.onDidReceiveMessage((message: unknown) => void this.receive(panel, message));
     panel.webview.html = dashboardHtml(panel.webview, assets);
+  }
+
+  openProfileMenu() {
+    checkTrust();
+    this.profileMenuOpen = true;
+    this.open();
+    this.render();
   }
 
   render() {
@@ -60,11 +70,12 @@ export class PiDashboard implements vscode.Disposable {
     const autoStart = config.inspect<boolean>(AUTO_START_SETTING);
     const value = config.get<unknown>(PROFILE_SETTING);
     const profile = typeof value === "string" ? value : "";
+    const custom = profile.trim();
     const summary = describeStatus(state);
     const actions: DashboardAction[] = ["showDiagnostics", "openSettings"];
     if (trusted) {
       actions.push("editProfile");
-      if (!profile.trim()) actions.push("importProfile", "signOut");
+      if (!custom) actions.push("importProfile", "signOut");
       if (hasFolders) {
         actions.push("configurePorts", "signIn");
         if (state.api !== "unsupported") {
@@ -94,21 +105,44 @@ export class PiDashboard implements vscode.Disposable {
       autoStart: autoStart?.workspaceValue === true ? "on" : autoStart?.workspaceValue === false ? "off" : "inherit",
       inheritedAutoStart: (autoStart?.globalValue ?? autoStart?.defaultValue) !== false,
       canEditProfile: trusted,
+      profileMenu: trusted && this.profileMenuOpen ? this.profileMenuLabels(custom) : undefined,
       profile,
-      profilePending: Boolean(host && host.profile !== (profile.trim() || undefined)),
+      profilePending: Boolean(host && host.profile !== (custom || undefined)),
       busy: this.busy,
       feedback: this.feedback,
     };
+  }
+
+  private profileMenuLabels(custom: string) {
+    return {
+      location: custom || "The managed Pi profile, shared by every workspace",
+      folder: canRevealProfile(Boolean(custom))
+        ? "Reveal Profile Folder in File Explorer"
+        : "Open Profile Folder in VS Code",
+      switch: custom ? "Use the Managed Profile Instead" : "Use a Pi Profile on This Machine Instead",
+    };
+  }
+
+  private async chooseProfileAction(action: unknown) {
+    if (!this.profileMenuOpen) return;
+    this.profileMenuOpen = false;
+    if (action === "close") return;
+    checkTrust();
+    if (!isProfileEditAction(action)) throw new PiError("Choose a profile action.");
+    this.render();
+    await this.editProfile(action);
   }
 
   private async receive(panel: vscode.WebviewPanel, message: unknown) {
     if (panel !== this.panel || !isRecord(message)) return;
     const { type } = message;
     if (type === "ready" || this.busy) return this.render();
-    if (type !== "action" && type !== "autoStart" && type !== "profile") return;
+    if (type !== "action" && type !== "autoStart" && type !== "profile" && type !== "profileMenu") return;
+    const scope = type === "profileMenu" ? "action" : type;
     this.busy = true;
     this.feedback = undefined;
     try {
+      if (type === "profileMenu") return await this.chooseProfileAction(message.action);
       const state = this.snapshot();
       const config = vscode.workspace.getConfiguration();
       if (type === "autoStart" && state.canEditAutoStart) {
@@ -138,11 +172,11 @@ export class PiDashboard implements vscode.Disposable {
       } else throw new PiError("That setting can't be changed in this window right now.");
     } catch (error) {
       this.feedback = {
-        scope: type,
+        scope,
         text:
           error instanceof PiError
             ? error.message
-            : `Couldn't ${type === "action" ? "open that command" : "save the setting"}. Try again from VS Code.`,
+            : `Couldn't ${scope === "action" ? "open that command" : "save the setting"}. Try again from VS Code.`,
         error: true,
       };
     } finally {

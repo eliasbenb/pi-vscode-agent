@@ -121,8 +121,8 @@ test("windows serialize credential changes and wait for each other's writes", as
 test("the managed profile's settings and models are read from the desktop", async (t) => {
   const { window } = await desktop(t);
   const profile = window();
-  assert.deepEqual(await profile.files(), {});
+  assert.deepEqual(await profile.configFiles(), {});
   await fs.mkdir(profile.folder.path, { recursive: true });
   await fs.writeFile(path.join(profile.folder.path, "models.json"), "{}");
-  assert.deepEqual(await profile.files(), { "models.json": "{}" });
+  assert.deepEqual(await profile.configFiles(), { "models.json": "{}" });
 });

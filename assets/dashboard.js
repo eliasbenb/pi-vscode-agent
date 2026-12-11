@@ -8,6 +8,8 @@ const actions = [...document.querySelectorAll("[data-action]")];
 const actionLabels = new Map(actions.map((button) => [button, button.textContent]));
 const groups = document.querySelectorAll("[data-action-group]");
 const feedback = document.querySelectorAll("[data-feedback-for]");
+const profileMenu = byId("profile-menu");
+const profileActions = profileMenu.querySelectorAll("[data-profile-edit]");
 let state;
 let busy = true;
 
@@ -16,6 +18,7 @@ function updateControls() {
   profile.disabled = busy || !state?.canEditProfile;
   save.disabled = profile.disabled || profile.value === state.profile;
   for (const button of actions) button.disabled = busy;
+  for (const button of profileActions) button.disabled = busy;
 }
 
 function send(message) {
@@ -28,12 +31,30 @@ function send(message) {
 for (const button of actions) {
   button.addEventListener("click", () => send({ type: "action", action: button.dataset.action }));
 }
+for (const button of profileActions) {
+  button.addEventListener("click", () => send({ type: "profileMenu", action: button.dataset.profileEdit }));
+}
+profileMenu.addEventListener("cancel", (event) => {
+  event.preventDefault();
+  send({ type: "profileMenu", action: "close" });
+});
 autoStart.addEventListener("change", () => send({ type: "autoStart", value: autoStart.value }));
 profile.addEventListener("input", updateControls);
 byId("profile-form").addEventListener("submit", (event) => {
   event.preventDefault();
   if (!save.disabled) send({ type: "profile", value: profile.value });
 });
+
+function renderProfileMenu(menu) {
+  if (!menu) {
+    if (profileMenu.open) profileMenu.close();
+    return;
+  }
+  byId("profile-menu-location").textContent = menu.location;
+  byId("profile-menu-folder").textContent = menu.folder;
+  byId("profile-menu-switch").textContent = menu.switch;
+  if (!busy && !profileMenu.open) profileMenu.showModal();
+}
 
 function setNotice(id, text) {
   const element = byId(id);
@@ -84,6 +105,7 @@ window.addEventListener("message", ({ data }) => {
     if (notice.textContent !== text) notice.textContent = text;
   }
   updateControls();
+  renderProfileMenu(state.profileMenu);
 });
 
 vscode.postMessage({ type: "ready" });

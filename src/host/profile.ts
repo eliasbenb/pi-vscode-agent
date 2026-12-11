@@ -3,8 +3,9 @@ import { isAbsolute, join } from "node:path";
 import { PiError } from "#/common";
 import { writeFileAtomic } from "#/host/files";
 
-export const PROFILE_FILES = ["settings.json", "models.json"] as const;
-export type ProfileFiles = Partial<Record<(typeof PROFILE_FILES)[number], string>>;
+export const PROFILE_CONFIG_FILES = ["settings.json", "models.json"] as const;
+export type ProfileConfigFile = (typeof PROFILE_CONFIG_FILES)[number];
+export type ProfileConfig = Partial<Record<ProfileConfigFile, string>>;
 
 /** The Pi profile `piAgent.profileDirectory` names, or undefined for the managed profile. */
 export function parseProfileDirectory(configured: string | undefined) {
@@ -15,10 +16,10 @@ export function parseProfileDirectory(configured: string | undefined) {
   return directory;
 }
 
-/** Copies the managed profile's files from the desktop to this machine, removing any the desktop doesn't have. */
-export async function writeProfileFiles(directory: string, files: ProfileFiles) {
+/** Writes settings and models for a temporary sign-in profile. */
+export async function writeProfileConfig(directory: string, files: ProfileConfig) {
   await mkdir(directory, { recursive: true, mode: 0o700 });
-  for (const name of PROFILE_FILES) {
+  for (const name of PROFILE_CONFIG_FILES) {
     const path = join(directory, name);
     const text = files[name];
     if (text === undefined) await rm(path, { force: true });

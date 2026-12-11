@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import * as vscode from "vscode";
 import { isRecord, PiError } from "#/common";
-import { parseProfileDirectory, PROFILE_FILES, writeProfileFiles } from "#/host/profile";
+import { parseProfileDirectory, PROFILE_CONFIG_FILES, writeProfileConfig } from "#/host/profile";
 import { type Runtime } from "#/host/runtime";
 import { child, ifPresent } from "#/vscode/desktop";
 import { chooseLogin } from "#/vscode/login";
@@ -11,6 +11,16 @@ import { ManagedProfile } from "#/vscode/managed-profile";
 import { checkEnvironment, checkTrust } from "#/vscode/workspace";
 
 export const PROFILE_SETTING = "piAgent.profileDirectory";
+const PROFILE_EDIT_ACTIONS = [...PROFILE_CONFIG_FILES, "folder", "switch"] as const;
+export type ProfileEditAction = (typeof PROFILE_EDIT_ACTIONS)[number];
+
+export function isProfileEditAction(action: unknown): action is ProfileEditAction {
+  return PROFILE_EDIT_ACTIONS.some((value) => value === action);
+}
+
+export function canRevealProfile(custom: boolean) {
+  return !custom || !vscode.env.remoteName || vscode.env.remoteName === "wsl";
+}
 
 /** The Pi profile piAgent.profileDirectory names, or undefined for the managed profile. */
 export function customProfile() {
@@ -99,7 +109,7 @@ export class ProfileCommands {
     }
     const directory = await mkdtemp(join(this.runtime.storage, "login-"));
     this.logins.add(directory);
-    await writeProfileFiles(directory, await managed.files());
+    await writeProfileConfig(directory, await managed.configFiles());
     return directory;
   }
 
@@ -172,38 +182,29 @@ export class ProfileCommands {
     this.offerRestart(`Pi imported ${imported.join(", ")}.`);
   }
 
-  async editProfile() {
+  async editProfile(action: ProfileEditAction) {
     checkTrust();
-    const custom = customProfile();
-    const folder = custom ? vscode.Uri.file(custom) : (await ManagedProfile.open(this.context, true)).folder;
-    const descriptions = {
-      "settings.json": "Default model, thinking level, and other Pi settings",
-      "models.json": "Custom providers and models",
-    };
-    const choice = await vscode.window.showQuickPick<vscode.QuickPickItem & { file?: (typeof PROFILE_FILES)[number] }>(
-      [
-        ...PROFILE_FILES.map((file) => ({ label: file, description: descriptions[file], file })),
-        { label: "", kind: vscode.QuickPickItemKind.Separator },
-        { label: custom ? "Use the Managed Profile Instead" : "Use a Pi Profile on This Machine Instead" },
-      ],
-      {
-        title: "Edit Profile",
-        placeHolder: custom ? `Pi profile at ${custom}` : "The managed Pi profile, shared by every workspace",
-      },
-    );
-    if (!choice) return;
-    if (!choice.file) {
+    if (action === "switch") {
       const command = vscode.env.remoteName ? "workbench.action.openRemoteSettings" : "workbench.action.openSettings";
       await vscode.commands.executeCommand(command, { query: `@id:${PROFILE_SETTING}` });
       return;
     }
-    const uri = child(folder, choice.file);
+    const custom = customProfile();
+    const folder = custom ? vscode.Uri.file(custom) : (await ManagedProfile.open(this.context, true)).folder;
+    if (action === "folder") {
+      await vscode.workspace.fs.createDirectory(folder);
+      // Pass the managed profile's desktop URI through unchanged, even in a remote window.
+      if (canRevealProfile(Boolean(custom))) await vscode.commands.executeCommand("revealFileInOS", folder);
+      else await vscode.commands.executeCommand("vscode.openFolder", folder, { forceNewWindow: true });
+      return;
+    }
+    const uri = child(folder, action);
     if (!(await ifPresent(vscode.workspace.fs.stat(uri)))) {
       await vscode.workspace.fs.createDirectory(folder);
       await vscode.workspace.fs.writeFile(uri, Buffer.from("{}\n", "utf8"));
     }
     this.editing.add(uri.toString());
-    await vscode.window.showTextDocument(uri);
+    await vscode.commands.executeCommand("vscode.open", uri);
   }
 
   async dispose() {

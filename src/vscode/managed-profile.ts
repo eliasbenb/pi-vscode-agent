@@ -3,8 +3,10 @@ import { setTimeout as delay } from "node:timers/promises";
 import * as vscode from "vscode";
 import { isRecord, PiError } from "#/common";
 import { type CredentialSource, type HeldCredentials } from "#/host/broker";
-import { PROFILE_FILES, type ProfileFiles } from "#/host/profile";
+import { PROFILE_CONFIG_FILES, type ProfileConfig } from "#/host/profile";
+import { syncManagedProfile } from "#/host/profile-sync";
 import { child, DESKTOP_LOCK_TTL, desktopFolder, ifPresent, withDesktopLock } from "#/vscode/desktop";
+import { readProfileTree } from "#/vscode/profile-files";
 
 const SECRET = "pi.credentials";
 const REVISION = "credentials.revision";
@@ -15,6 +17,20 @@ type Auth = Record<string, unknown>;
 interface Stored {
   revision: string;
   auth: Auth;
+}
+
+async function readProfileText(folder: vscode.Uri, name: string) {
+  const data = await ifPresent(vscode.workspace.fs.readFile(child(folder, name)));
+  return data && Buffer.from(data).toString("utf8");
+}
+
+async function readProfileConfig(folder: vscode.Uri): Promise<ProfileConfig> {
+  const files: ProfileConfig = {};
+  for (const name of PROFILE_CONFIG_FILES) {
+    const text = await readProfileText(folder, name);
+    if (text !== undefined) files[name] = text;
+  }
+  return files;
 }
 
 function parseAuth(text: string): Auth {
@@ -33,7 +49,7 @@ function parseStored(text: string | undefined): Stored | undefined {
 
 /**
  * The profile Pi uses unless piAgent.profileDirectory names another. Its sign-ins are in VS Code's secret storage
- * and its settings and models in Pi's folder next to User Settings, so every window and remote shares them.
+ * and its editable files in Pi's folder next to User Settings, so every window and remote shares them.
  */
 export class ManagedProfile implements CredentialSource {
   static async open(context: vscode.ExtensionContext, interactive: boolean) {
@@ -115,36 +131,26 @@ export class ManagedProfile implements CredentialSource {
     return Object.keys(text ? parseAuth(text) : {}).sort();
   }
 
-  async files(): Promise<ProfileFiles> {
-    const files: ProfileFiles = {};
-    for (const name of PROFILE_FILES) {
-      const data = await ifPresent(vscode.workspace.fs.readFile(child(this.folder, name)));
-      if (data) files[name] = Buffer.from(data).toString("utf8");
-    }
-    return files;
+  configFiles() {
+    return readProfileConfig(this.folder);
+  }
+
+  /** Refreshes the managed profile files on the machine where Pi runs. */
+  syncTo(directory: string, signal: AbortSignal) {
+    return syncManagedProfile(directory, (held) => readProfileTree(this.folder, held), signal);
   }
 
   /** Replaces this profile's sign-ins, settings and models with those of the Pi profile in `source`. */
   async copyFrom(source: vscode.Uri, signal: AbortSignal) {
     const fs = vscode.workspace.fs;
-    const read = async (name: string) => {
-      const data = await ifPresent(fs.readFile(child(source, name)));
-      return data && Buffer.from(data).toString("utf8");
-    };
-    const authText = await read("auth.json");
-    const files: ProfileFiles = {};
-    for (const name of PROFILE_FILES) {
-      const text = await read(name);
-      if (text !== undefined) {
-        JSON.parse(text);
-        files[name] = text;
-      }
-    }
+    const authText = await readProfileText(source, "auth.json");
+    const files = await readProfileConfig(source);
     const auth = authText === undefined ? {} : parseAuth(authText);
+    for (const text of Object.values(files)) JSON.parse(text);
     if (authText === undefined && !Object.keys(files).length)
       throw new PiError("That folder has no auth.json, settings.json, or models.json.");
     await fs.createDirectory(this.folder);
-    for (const name of PROFILE_FILES) {
+    for (const name of PROFILE_CONFIG_FILES) {
       const uri = child(this.folder, name);
       const text = files[name];
       if (text === undefined) await ifPresent(fs.delete(uri, { useTrash: false }));

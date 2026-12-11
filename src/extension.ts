@@ -5,7 +5,6 @@ import { LOOPBACK, PiError, sha256 } from "#/common";
 import { HostLifecycle } from "#/host/lifecycle";
 import { MANAGED_NODE_VERSION, ManagedNode } from "#/host/managed-node";
 import { type NodeTools } from "#/host/node";
-import { writeProfileFiles } from "#/host/profile";
 import { Runtime } from "#/host/runtime";
 import { RUNTIME_LABEL } from "#/host/versions";
 import { assertRuntimeIdle, forgetWorkspace, WorkspaceHost, type RunningHost } from "#/host/workspace-host";
@@ -78,12 +77,16 @@ class PiExtension {
 
   constructor(private readonly context: vscode.ExtensionContext) {
     this.runtime = new Runtime(context.globalStorageUri.fsPath);
-    this.dashboard = new PiDashboard(context.extensionUri, () => this.windowState());
     this.saved = readPreferences(context.workspaceState.get(PREFERENCES));
     this.profiles = new ProfileCommands(context, this.runtime, this.lifetime.signal, {
       notify: (message) => this.commandNotice(vscode.window.showInformationMessage, message),
       report: (error) => this.report(error),
     });
+    this.dashboard = new PiDashboard(
+      context.extensionUri,
+      () => this.windowState(),
+      (action) => this.enqueue(() => this.profiles.editProfile(action)),
+    );
   }
 
   activate() {
@@ -98,7 +101,7 @@ class PiExtension {
       command("setUpAgents", () => this.agentsWindow()),
       command("signIn", () => this.profiles.signIn()),
       command("signOut", () => this.profiles.signOut()),
-      command("editProfile", () => this.profiles.editProfile()),
+      command("editProfile", async () => this.dashboard.openProfileMenu()),
       command("importProfile", () => this.profiles.importProfile()),
       command("restartHost", () => this.connect("restart")),
       command("reinstallRuntime", () => this.connect("update")),
@@ -346,7 +349,7 @@ class PiExtension {
     try {
       const host = await scope.run(async (signal) => {
         await assertWorkspaceFolder(folder, workspace.cwd);
-        if (typeof profile !== "string") await writeProfileFiles(this.runtime.managedProfile, await profile.files());
+        if (typeof profile !== "string") await profile.syncTo(this.runtime.managedProfile, signal);
         return (scope.host = await workspace.start({
           node,
           preload: this.context.asAbsolutePath("dist/host-preload.mjs"),

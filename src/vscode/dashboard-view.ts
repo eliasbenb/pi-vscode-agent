@@ -113,7 +113,7 @@ export function dashboardHtml(webview: vscode.Webview, assets: vscode.Uri) {
     <div class="row" data-action-group hidden>
       <div>
         <h3>Profile contents</h3>
-        <p class="secondary">Edit Pi’s settings and models, or import an existing profile.</p>
+        <p class="secondary">Edit settings or models, open the profile folder, or import an existing profile.</p>
       </div>
       <div class="actions">
         ${button("editProfile")}
@@ -148,6 +148,38 @@ export function dashboardHtml(webview: vscode.Webview, assets: vscode.Uri) {
     </div>
   </section>
 </main>
+<dialog id="profile-menu" aria-labelledby="profile-menu-heading" aria-describedby="profile-menu-location">
+  <header class="profile-menu-header">
+    <div>
+      <h2 id="profile-menu-heading">${COMMANDS.editProfile}</h2>
+      <p id="profile-menu-location" class="secondary"></p>
+    </div>
+    <button type="button" data-profile-edit="close">Cancel</button>
+  </header>
+  <div class="profile-menu-items">
+    <button type="button" class="profile-menu-file" data-profile-edit="settings.json" autofocus>
+      <span>settings.json</span>
+      <span class="secondary">Default model, thinking level, and other Pi settings</span>
+    </button>
+    <button type="button" class="profile-menu-file" data-profile-edit="models.json">
+      <span>models.json</span>
+      <span class="secondary">Custom providers and models</span>
+    </button>
+    <hr>
+    <button type="button" data-profile-edit="folder">
+      <svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-linejoin="round">
+        <path d="M1.5 12.5v-9h4l1.5 2h6.5v2m-12 5h11l2-5H3.5z"/>
+      </svg>
+      <span id="profile-menu-folder"></span>
+    </button>
+    <button type="button" data-profile-edit="switch">
+      <svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M2 5h11m-3-3 3 3-3 3m4 3H3m3-3-3 3 3 3"/>
+      </svg>
+      <span id="profile-menu-switch"></span>
+    </button>
+  </div>
+</dialog>
 <script nonce="${nonce}" src="${asset("dashboard.js")}"></script>
 </body>
 </html>`;

@@ -90,6 +90,16 @@ function textDocument(uri) {
   };
 }
 
+const FileType = { Unknown: 0, File: 1, Directory: 2, SymbolicLink: 64 };
+const typeOf = (info) =>
+  info.isSymbolicLink()
+    ? FileType.SymbolicLink
+    : info.isDirectory()
+      ? FileType.Directory
+      : info.isFile()
+        ? FileType.File
+        : FileType.Unknown;
+
 const unwrap =
   (operation) =>
   async (...args) => {
@@ -132,6 +142,7 @@ function fakeVscode(desktop) {
   const vscode = {
     version: "1.150.0",
     FileSystemError,
+    FileType,
     Uri,
     Range,
     WorkspaceEdit,
@@ -172,8 +183,13 @@ function fakeVscode(desktop) {
         writeFile: unwrap((uri, data) => fs.writeFile(uri.path, data)),
         createDirectory: unwrap((uri) => fs.mkdir(uri.path, { recursive: true })),
         rename: unwrap((from, to) => fs.rename(from.path, to.path)),
-        readDirectory: unwrap(async (uri) => (await fs.readdir(uri.path)).map((name) => [name, 1])),
-        stat: unwrap(async (uri) => ({ mtime: (await fs.stat(uri.path)).mtimeMs })),
+        readDirectory: unwrap(async (uri) =>
+          (await fs.readdir(uri.path, { withFileTypes: true })).map((entry) => [entry.name, typeOf(entry)]),
+        ),
+        stat: unwrap(async (uri) => {
+          const info = await fs.lstat(uri.path);
+          return { mtime: info.mtimeMs, type: typeOf(info) };
+        }),
         delete: unwrap(async (uri, options) => {
           if (options?.recursive) return fs.rm(uri.path, { recursive: true });
           if ((await fs.stat(uri.path)).isDirectory()) return fs.rmdir(uri.path);

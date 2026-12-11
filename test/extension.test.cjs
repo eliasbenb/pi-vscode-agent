@@ -247,6 +247,163 @@ test("Set Up Chat starts the workspace's host and adds it to this window's Chat 
   assert.equal(state.executed.filter((id) => id === "workbench.action.openApplicationSettingsJson").length, 1);
 });
 
+test("Restart Host refreshes the desktop profile tree on SSH without touching host-local state", async () => {
+  vscode.env.remoteName = "ssh-remote";
+  vscode.env.asExternalUri = async () => Uri.parse("http://localhost:32416/");
+  vscode.workspace.workspaceFolders = [await folder("ssh-profile")];
+  const source = path.join(desktop, "User", ".pi-vscode-agent", "profile");
+  const destination = path.join(root, "ssh-profile-host", "profile");
+  async function write(dir, file, data) {
+    const target = path.join(dir, file);
+    await fs.mkdir(path.dirname(target), { recursive: true });
+    await fs.writeFile(target, data);
+  }
+  const binary = Buffer.from([0, 255, 42]);
+  await write(source, "skills/scout/SKILL.md", "Use the asset.");
+  await write(source, "skills/scout/assets/input.bin", binary);
+  await write(source, "extensions/example.ts", "export default () => {};");
+  await write(source, "agents/scout.md", "Scout the codebase.");
+  await write(source, "auth.json", "private");
+  await write(source, "mcp-auth.json", "private");
+  await write(source, "sessions/session.jsonl", "private");
+  await write(source, "extensions/deps/node_modules/example/index.js", "desktop dependency");
+  await write(destination, "settings.json", '{"old":true}');
+  await write(destination, "npm/node_modules/example/index.js", "host dependency");
+  await write(destination, "extensions/host-only.ts", "host file");
+
+  extension.activate(context({ machine: "ssh-profile-host" }));
+  await run("setUp");
+  assert.deepEqual(state.errors, []);
+  assert.equal(hosts.length, 1);
+  assert.deepEqual(await fs.readFile(path.join(destination, "skills/scout/assets/input.bin")), binary);
+  assert.equal(await fs.readFile(path.join(destination, "extensions/example.ts"), "utf8"), "export default () => {};");
+  assert.equal(await fs.readFile(path.join(destination, "agents/scout.md"), "utf8"), "Scout the codebase.");
+  for (const missing of ["auth.json", "mcp-auth.json", "sessions", "extensions/deps/node_modules", "settings.json"])
+    await assert.rejects(fs.stat(path.join(destination, missing)), { code: "ENOENT" });
+
+  await fs.rm(path.join(source, "skills/scout"), { recursive: true });
+  await fs.rm(path.join(source, "extensions/example.ts"));
+  await write(source, "AGENTS.md", "Global instructions.");
+  await write(source, "agents/scout.md", "Scout and report.");
+  await run("restartHost");
+  assert.deepEqual(state.errors, []);
+  assert.equal(hosts.length, 2);
+  assert.equal(await fs.readFile(path.join(destination, "AGENTS.md"), "utf8"), "Global instructions.");
+  assert.equal(await fs.readFile(path.join(destination, "agents/scout.md"), "utf8"), "Scout and report.");
+  await assert.rejects(fs.stat(path.join(destination, "skills/scout")), { code: "ENOENT" });
+  await assert.rejects(fs.stat(path.join(destination, "extensions/example.ts")), { code: "ENOENT" });
+  assert.equal(await fs.readFile(path.join(destination, "extensions/host-only.ts"), "utf8"), "host file");
+  assert.equal(
+    await fs.readFile(path.join(destination, "npm/node_modules/example/index.js"), "utf8"),
+    "host dependency",
+  );
+});
+
+async function chooseProfileAction(action) {
+  await run("editProfile");
+  const panel = state.panels.at(-1);
+  assert(panel.messages.at(-1).profileMenu);
+  panel.receive({ type: "profileMenu", action });
+  await until(() => !panel.messages.at(-1).profileMenu && !panel.messages.at(-1).busy);
+  return panel;
+}
+
+test("Edit Profile opens a searchless menu and edits the original managed files from SSH", async (t) => {
+  vscode.env.remoteName = "ssh-remote";
+  const execute = t.mock.method(vscode.commands, "executeCommand");
+  extension.activate(context());
+
+  const panel = await chooseProfileAction("settings.json");
+  const [, menu] = panel.webview.html.match(/<dialog id="profile-menu"[^>]*>([\s\S]*?)<\/dialog>/);
+  assert.doesNotMatch(menu, /<input\b|Browse Profile/);
+  assert.deepEqual(
+    Array.from(menu.matchAll(/data-profile-edit="([^"]+)"/g), ([, action]) => action),
+    ["close", "settings.json", "models.json", "folder", "switch"],
+  );
+  const [files, actions] = menu.split("<hr>");
+  assert.doesNotMatch(files, /<svg\b/);
+  assert.equal([...actions.matchAll(/<svg\b/g)].length, 2);
+
+  assert.equal(await chooseProfileAction("models.json"), panel);
+  for (const file of ["settings.json", "models.json"]) {
+    const uri = Uri.joinPath(Uri.parse(DESKTOP_FOLDER), "profile", file);
+    assert(
+      execute.mock.calls.some(
+        ({ arguments: [id, target] }) => id === "vscode.open" && target.toString() === uri.toString(),
+      ),
+    );
+    assert.equal(await fs.readFile(uri.fsPath, "utf8"), "{}\n");
+  }
+  assert.deepEqual(state.errors, []);
+});
+
+test("Edit Profile can be dismissed without opening or creating files", async () => {
+  extension.activate(context());
+  const panel = await chooseProfileAction("close");
+  panel.receive({ type: "profileMenu", action: "settings.json" });
+  assert(!state.executed.includes("vscode.open"));
+  assert(!state.executed.includes("workbench.action.openApplicationSettingsJson"));
+  assert.deepEqual(state.errors, []);
+});
+
+test("Edit Profile reveals the original managed profile on the desktop from an SSH window", async (t) => {
+  vscode.env.remoteName = "ssh-remote";
+  const execute = t.mock.method(vscode.commands, "executeCommand");
+  extension.activate(context({ machine: "ssh" }));
+
+  await chooseProfileAction("folder");
+
+  const reveal = execute.mock.calls.find(({ arguments: [id] }) => id === "revealFileInOS");
+  const profile = Uri.joinPath(Uri.parse(DESKTOP_FOLDER), "profile");
+  assert.equal(reveal?.arguments[1].toString(), profile.toString());
+  assert((await fs.stat(profile.fsPath)).isDirectory());
+  assert.deepEqual(state.errors, []);
+});
+
+for (const remote of [undefined, "wsl", "ssh-remote"]) {
+  test(`Edit Profile opens the configured profile folder in ${remote ?? "a local window"}`, async (t) => {
+    vscode.env.remoteName = remote;
+    const custom = path.join(root, "custom", remote ?? "local");
+    state.settings.set("piAgent.profileDirectory", custom);
+    const execute = t.mock.method(vscode.commands, "executeCommand");
+    const isSsh = remote === "ssh-remote";
+    extension.activate(context());
+
+    const panel = await chooseProfileAction("folder");
+    assert.equal(
+      panel.messages.find(({ profileMenu }) => profileMenu)?.profileMenu.folder,
+      isSsh ? "Open Profile Folder in VS Code" : "Reveal Profile Folder in File Explorer",
+    );
+
+    const command = isSsh ? "vscode.openFolder" : "revealFileInOS";
+    const open = execute.mock.calls.find(({ arguments: [id] }) => id === command);
+    assert.equal(open?.arguments[1].toString(), Uri.file(custom).toString());
+    if (isSsh) assert.deepEqual(open.arguments[2], { forceNewWindow: true });
+    assert((await fs.stat(custom)).isDirectory());
+    assert.deepEqual(state.errors, []);
+  });
+}
+
+for (const remote of [undefined, "wsl", "dev-container", "ssh-remote"]) {
+  test(`Switch Profile opens the profile setting in ${remote ?? "a local window"}`, async (t) => {
+    vscode.env.remoteName = remote;
+    const execute = t.mock.method(vscode.commands, "executeCommand");
+    extension.activate(context());
+
+    await chooseProfileAction("switch");
+
+    const command = remote ? "workbench.action.openRemoteSettings" : "workbench.action.openSettings";
+    const calls = execute.mock.calls.filter(
+      ({ arguments: [id] }) => id === "workbench.action.openSettings" || id === "workbench.action.openRemoteSettings",
+    );
+    assert.deepEqual(
+      calls.map((call) => call.arguments),
+      [[command, { query: "@id:piAgent.profileDirectory" }]],
+    );
+    assert.deepEqual(state.errors, []);
+  });
+}
+
 test("startup without models points to Sign In in the status bar without a toast", async () => {
   vscode.workspace.workspaceFolders = [await folder("no-models")];
   state.modelCount = 0;
@@ -303,6 +460,11 @@ test("the status item opens one dashboard, with live status and the existing com
   assert.equal(latest().feedback.scope, "action");
   assert(latest().feedback.error);
   assert(!state.executed.includes("workbench.action.quit"));
+
+  panel.receive({ type: "action", action: "editProfile" });
+  await until(() => latest().profileMenu && !latest().busy);
+  panel.receive({ type: "profileMenu", action: "close" });
+  await until(() => !latest().profileMenu && !latest().busy);
 
   state.modelCount = 0;
   panel.receive({ type: "action", action: "setUp" });
