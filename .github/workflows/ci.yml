@@ -49,9 +49,12 @@ jobs:
 
       - run: mise run check
         env:
-          PI_RUNTIME_SMOKE: ${{ needs.release-please.outputs.tag != '' && '1' || '' }}
+          PI_RUNTIME_SMOKE: "1"
 
       - run: mise run package --out "$RUNNER_TEMP" --githubBranch "$(git rev-parse HEAD)"
+
+      - name: Check that the VSIX ships the runtime lockfile
+        run: unzip -l "$RUNNER_TEMP"/pi-vscode-agent-*.vsix extension/runtime/package-lock.json
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
