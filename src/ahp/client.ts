@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { type RawData } from "ws";
 import { isRecord, LOOPBACK, PiError, validPort, validToken } from "#/common";
-import { AHP_VERSION } from "#/host/versions";
 
 export const ROOT_CHANNEL = "ahp-root://";
 
@@ -11,7 +10,7 @@ export interface Listener {
   signal?: AbortSignal;
 }
 
-export interface Health {
+interface Health {
   modelCount: number;
 }
 
@@ -25,7 +24,6 @@ function parseHealth(value: unknown): Health | undefined {
     !isRecord(value) ||
     !isRecord(value.serverInfo) ||
     value.serverInfo.name !== "pi-ahp" ||
-    value.serverInfo.version !== AHP_VERSION ||
     value.protocolVersion !== "1.1.0" ||
     !Array.isArray(value.snapshots)
   )
@@ -49,8 +47,8 @@ function readFrame(data: RawData): unknown {
 }
 
 /**
- * Opens a connection, checks it's this pi-ahp version, sends at most one request and closes. A request is
- * never retried, since a dropped deletion may have happened.
+ * Opens a connection, checks it's pi-ahp, sends at most one request and closes. A request is never retried,
+ * since a dropped deletion may have happened.
  */
 async function exchange({ port, token, signal }: Listener, request?: Request) {
   signal?.throwIfAborted();

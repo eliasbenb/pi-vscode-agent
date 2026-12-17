@@ -3,7 +3,6 @@ const { createServer } = require("node:http");
 const path = require("node:path");
 const { pathToFileURL } = require("node:url");
 const { WebSocketServer } = require("ws");
-const { AHP_VERSION } = require("#/host/versions");
 
 const { token, host, port } = JSON.parse(readFileSync(path.join(process.env.PI_AHP_DIR, "settings.json"), "utf8"));
 if (process.argv.some((arg) => arg.includes(token))) throw new Error("Token must not be in argv");
@@ -55,7 +54,7 @@ server.on("upgrade", (req, socket, head) => {
           jsonrpc: "2.0",
           id,
           result: {
-            serverInfo: { name: process.env.PI_TEST_FOREIGN_HOST ? "other-host" : "pi-ahp", version: AHP_VERSION },
+            serverInfo: { name: process.env.PI_TEST_FOREIGN_HOST ? "other-host" : "pi-ahp", version: "0.0.0-test" },
             protocolVersion: "1.1.0",
             defaultDirectory: pathToFileURL(process.cwd()).href,
             snapshots: [{ resource: "ahp-root://", state: { agents: [{ models: [{}] }] } }],

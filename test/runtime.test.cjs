@@ -1,6 +1,6 @@
 const assert = require("node:assert/strict");
 const { randomBytes, randomUUID } = require("node:crypto");
-const { mkdir, mkdtemp, readdir, readFile, rm, stat, realpath, symlink, writeFile } = require("node:fs/promises");
+const { mkdir, mkdtemp, readdir, readFile, rm, stat, realpath, writeFile } = require("node:fs/promises");
 const { createServer } = require("node:net");
 const os = require("node:os");
 const path = require("node:path");
@@ -21,6 +21,8 @@ async function bound(port = 0) {
   await new Promise((done, fail) => server.once("error", fail).listen(port, "127.0.0.1", done));
   return { port: server.address().port, close: () => new Promise((done) => server.close(done)) };
 }
+const template = path.resolve(__dirname, "../runtime");
+
 async function launch(t) {
   const cwd = await realpath(await mkdtemp(path.join(os.tmpdir(), "pi workspace ")));
   t.after(() => rm(cwd, { recursive: true, force: true }));
@@ -119,7 +121,7 @@ test("decline a port collision rather than connecting to the preexisting listene
 
 async function workspaceRuntime(t) {
   const options = await launch(t);
-  const runtime = new Runtime(path.join(options.cwd, "storage"));
+  const runtime = Runtime.load(path.join(options.cwd, "storage"), template);
   t.mock.method(runtime, "installed", async () => true);
   Object.defineProperty(runtime, "hostCli", { value: options.cli });
   const start = (workspace, extra = {}) =>
@@ -317,28 +319,18 @@ function assertPiBranding({ result }) {
 }
 
 test(
-  "both VS Code clients discover Pi and share the workspace's sessions through one pinned runtime across a restart",
+  "both VS Code clients discover Pi and share the workspace's sessions through the locked runtime across a restart",
   { skip: !process.env.PI_RUNTIME_SMOKE, timeout: 360000 },
   async (t) => {
     const options = await launch(t);
-    const runtime = new Runtime(path.join(options.cwd, "storage"));
+    const runtime = Runtime.load(path.join(options.cwd, "storage"), template);
     await mkdir(runtime.storage, { recursive: true });
     const signal = AbortSignal.timeout(300000);
-    const install = process.env.PI_RUNTIME_SMOKE === "1";
-    const tools = await runtime.resolveNode(install, signal);
-    assert(tools);
+    const tools = await runtime.resolveNode(true, signal);
+    assert(tools, "The smoke test installs Pi with this machine's Node.js and npm.");
     const { node } = tools;
     const cli = runtime.hostCli;
-    if (install) {
-      await runtime.withInstallation(signal, (signal) => runtime.install(tools, signal));
-    } else {
-      await mkdir(runtime.directory);
-      await symlink(
-        path.resolve(process.env.PI_RUNTIME_SMOKE, "node_modules"),
-        path.join(runtime.directory, "node_modules"),
-        "junction",
-      );
-    }
+    await runtime.withInstallation(signal, (signal) => runtime.install(tools, signal));
     assert(await runtime.installed());
     {
       const profile = path.join(options.cwd, "logout-profile");

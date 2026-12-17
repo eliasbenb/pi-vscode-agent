@@ -3,7 +3,6 @@ import { COMMANDS, commandId, mentionedCommands, type Command } from "#/commands
 import { LOOPBACK, PiError, sha256 } from "#/common";
 import { HostLifecycle } from "#/host/lifecycle";
 import { Runtime } from "#/host/runtime";
-import { RUNTIME_LABEL } from "#/host/versions";
 import { assertRuntimeIdle, forgetWorkspace, WorkspaceHost, type RunningHost } from "#/host/workspace-host";
 import { setUpAgentsWindow } from "#/vscode/agents-window";
 import { apiState, offerToEnableApi, offerToQuit } from "#/vscode/api";
@@ -74,7 +73,7 @@ class PiExtension {
   private restartPending = false;
 
   constructor(private readonly context: vscode.ExtensionContext) {
-    this.runtime = new Runtime(context.globalStorageUri.fsPath);
+    this.runtime = Runtime.load(context.globalStorageUri.fsPath, context.asAbsolutePath("runtime"));
     this.saved = readPreferences(context.workspaceState.get(PREFERENCES));
     this.profiles = new ProfileCommands(context, this.runtime, this.lifetime.signal, {
       notify: (message) => this.commandNotice(vscode.window.showInformationMessage, message),
@@ -179,6 +178,7 @@ class PiExtension {
         profile: connection.profile,
         listener: `${LOOPBACK}:${connection.host.port}`,
         endpoint: `${connection.endpoint.address} (${connection.endpoint.method})`,
+        runtime: this.runtime.label,
         staleAgentsLink: this.hasStaleAgentsLink(connection),
       },
     };
@@ -572,7 +572,7 @@ class PiExtension {
       `Environment: VS Code ${vscode.version}, ${environmentLabel()}, trusted: ${vscode.workspace.isTrusted}.`,
       `Chat API (${PROPOSAL}): ${api}.`,
       `Workspace: ${identity}`,
-      `Managed runtime: ${installed ? RUNTIME_LABEL : "not installed or doesn't match"}. Storage: ${this.runtime.storage}`,
+      `Runtime: ${this.runtime.label}, ${installed ? "installed" : "not installed"}. Storage: ${this.runtime.storage}`,
       ...(await this.runtime.installedPackages()).map((line) => `Installed: ${line}`),
       `Pi profile: ${customProfile() ?? `managed (${this.runtime.managedProfile}; sign-ins in VS Code's secret storage)`}`,
       ...(running ?? ["Pi isn't running in this window."]),

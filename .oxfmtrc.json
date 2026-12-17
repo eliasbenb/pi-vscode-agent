@@ -17,6 +17,7 @@
     "**/mise/locks/**",
     "**/release-please-manifest.json",
     "CHANGELOG.md",
+    "runtime/package-lock.json",
     "LICENSE"
   ]
 }

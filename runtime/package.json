@@ -1,0 +1,12 @@
+{
+  "private": true,
+  "dependencies": {
+    "@earendil-works/pi-coding-agent": "1.8.0",
+    "pi-ahp": "0.6.5"
+  },
+  "allowScripts": {
+    "@parcel/watcher": true,
+    "node-pty": true,
+    "protobufjs": true
+  }
+}

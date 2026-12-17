@@ -4,7 +4,6 @@ import { PiError } from "#/common";
 import { MANAGED_NODE_VERSION, ManagedNode } from "#/host/managed-node";
 import { type NodeTools } from "#/host/node";
 import { type Runtime } from "#/host/runtime";
-import { RUNTIME_LABEL } from "#/host/versions";
 import { assertRuntimeIdle } from "#/host/workspace-host";
 
 type SetupMode = "restore" | "start" | "reinstall";
@@ -45,7 +44,7 @@ export class RuntimeSetup {
     const action = packages === "reinstall" ? "Reinstall" : "Install";
     const subject = packages === "reuse" ? "Node.js for Pi" : "Pi";
     const detail = [
-      ...(packages === "reuse" ? [] : [`${RUNTIME_LABEL}\nInstall in: ${this.runtime.directory}`]),
+      ...(packages === "reuse" ? [] : [`${this.runtime.label}\nInstall in: ${this.runtime.directory}`]),
       ...(node instanceof ManagedNode
         ? [
             `A private copy of Node.js ${MANAGED_NODE_VERSION} and npm will be downloaded from nodejs.org.\nInstall in: ${node.directory}\nThis won't change the system install or PATH.`,

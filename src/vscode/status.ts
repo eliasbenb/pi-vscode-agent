@@ -1,6 +1,5 @@
 import * as vscode from "vscode";
 import { commandId } from "#/commands";
-import { RUNTIME_LABEL } from "#/host/versions";
 import { type ApiState } from "#/vscode/api";
 import { PROPOSAL } from "#/vscode/argv";
 import { AUTO_START_SETTING, environmentLabel } from "#/vscode/workspace";
@@ -12,6 +11,8 @@ interface RunningStatus {
   profile?: string;
   listener: string;
   endpoint: string;
+  /** pi-ahp's and Pi's versions. */
+  runtime: string;
   staleAgentsLink: boolean;
 }
 
@@ -110,7 +111,7 @@ export function hostDetails(host: RunningStatus): [string, string][] {
     ["Profile in use", host.profile ?? "Managed profile"],
     ["Listener", host.listener],
     ["Chat endpoint", host.endpoint],
-    ["Runtime", RUNTIME_LABEL],
+    ["Runtime", host.runtime],
   ];
 }
 

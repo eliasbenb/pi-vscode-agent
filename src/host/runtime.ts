@@ -1,19 +1,22 @@
 import { execFile, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdtemp, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { readFileSync } from "node:fs";
+import { copyFile, mkdtemp, readdir, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { isRecord, PiError } from "#/common";
+import { isRecord, PiError, sha256 } from "#/common";
 import { ifExists, readJson } from "#/host/files";
 import { withLock } from "#/host/locks";
 import { isManagedNodeDirectory, ManagedNode } from "#/host/managed-node";
 import { accessible, closed, findSystemNode, runtimeEnv, type NodeTools } from "#/host/node";
-import { AHP_VERSION, PI_VERSION } from "#/host/versions";
 
 const AHP_PACKAGE = "pi-ahp";
 const PI_PACKAGE = "@earendil-works/pi-coding-agent";
+const MANIFEST = ["package.json", "package-lock.json"];
 const HOST_CLI = join("node_modules", AHP_PACKAGE, "dist", "bin", "cli.js");
 const PI_CLI = join("node_modules", PI_PACKAGE, "dist", "bundle", "cli.js");
+/** Runtimes and Node.js copies this extension installs in its storage, whichever version installed them. */
+const isInstall = (name: string) => name.startsWith("runtime-") || isManagedNodeDirectory(name);
 const runNode = promisify(execFile);
 
 // Load provider metadata on the managed Node, without reading credentials or refreshing catalogs.
@@ -48,41 +51,60 @@ async function versionAt(root: string, name: string) {
 }
 
 async function hasRuntime(root: string) {
-  const [ahp, pi, hostCli, piCli] = await Promise.all([
-    versionAt(root, AHP_PACKAGE),
-    versionAt(root, PI_PACKAGE),
-    accessible(join(root, HOST_CLI)),
-    accessible(join(root, PI_CLI)),
-  ]);
-  return ahp === AHP_VERSION && pi === PI_VERSION && hostCli && piCli;
+  const clis = await Promise.all([accessible(join(root, HOST_CLI)), accessible(join(root, PI_CLI))]);
+  return clis.every(Boolean);
 }
 
+/**
+ * The pi-ahp and Pi that the extension pins in `template`, a package.json and its lockfile. Each host installs
+ * exactly that lockfile into the extension's `storage`, in a folder named after it, so a host installs again only
+ * when the locked packages change.
+ */
 export class Runtime {
-  readonly directory: string;
+  /** Reads the pins the extension ships in `template`. */
+  static load(storage: string, template: string) {
+    const { dependencies }: { dependencies: Record<string, string> } = JSON.parse(
+      readFileSync(join(template, "package.json"), "utf8"),
+    );
+    const lock = readFileSync(join(template, "package-lock.json"), "utf8");
+    const label = `pi-ahp ${dependencies[AHP_PACKAGE]} / Pi ${dependencies[PI_PACKAGE]}`;
+    return new Runtime(storage, template, label, join(storage, `runtime-${sha256(lock).slice(0, 16)}`));
+  }
+
   readonly managedNode: ManagedNode | undefined;
 
-  constructor(readonly storage: string) {
-    this.directory = join(storage, `runtime-${AHP_VERSION}-${PI_VERSION}`);
+  private constructor(
+    readonly storage: string,
+    private readonly template: string,
+    /** The pinned versions, such as "pi-ahp 0.6.5 / Pi 1.8.0". */
+    readonly label: string,
+    readonly directory: string,
+  ) {
     this.managedNode = ManagedNode.forHost(storage);
   }
 
-  /** Discovery never downloads anything, including during an automatic restart or sign-in. */
-  async resolveNode(withNpm: boolean, signal: AbortSignal) {
-    return (await findSystemNode(this.storage, withNpm, signal)) ?? this.managedNode?.installed(signal);
-  }
   get hostCli() {
     return join(this.directory, HOST_CLI);
   }
-  get managedProfile() {
-    return join(this.storage, "profile");
-  }
+
   get piCli() {
     return join(this.directory, PI_CLI);
   }
+
+  get managedProfile() {
+    return join(this.storage, "profile");
+  }
+
+  /** Discovery never downloads anything, including during an automatic restart or for a Pi terminal. */
+  async resolveNode(withNpm: boolean, signal: AbortSignal) {
+    return (await findSystemNode(this.storage, withNpm, signal)) ?? this.managedNode?.installed(signal);
+  }
+
   installed() {
     return hasRuntime(this.directory);
   }
-  /** What's actually installed, which can differ from the pinned versions. */
+
+  /** What's actually installed, for diagnostics. */
   installedPackages() {
     return Promise.all(
       [AHP_PACKAGE, PI_PACKAGE].map(async (name) => {
@@ -139,40 +161,15 @@ export class Runtime {
     if (!npm) throw new PiError("Couldn't find npm for Pi's runtime installation.");
     const staging = await mkdtemp(join(this.storage, "install-"));
     try {
-      await writeFile(
-        join(staging, "package.json"),
-        JSON.stringify({
-          private: true,
-          // npm 12 requires approval for known native lifecycle scripts.
-          allowScripts: { "node-pty": true, "@parcel/watcher": true, protobufjs: true },
-        }),
-        { mode: 0o600 },
-      );
+      for (const file of MANIFEST) await copyFile(join(this.template, file), join(staging, file));
       signal.throwIfAborted();
-      const spawned = spawn(
-        node,
-        [
-          npm,
-          "install",
-          "--prefix",
-          staging,
-          "--no-global",
-          "--no-audit",
-          "--no-fund",
-          "--save-exact",
-          "--logs-max=0",
-          "--",
-          `${AHP_PACKAGE}@${AHP_VERSION}`,
-          `${PI_PACKAGE}@${PI_VERSION}`,
-        ],
-        {
-          cwd: staging,
-          env: runtimeEnv(node),
-          stdio: "ignore",
-          windowsHide: true,
-          signal: AbortSignal.any([signal, AbortSignal.timeout(300000)]),
-        },
-      );
+      const spawned = spawn(node, [npm, "ci", "--prefix", staging, "--no-audit", "--no-fund", "--logs-max=0"], {
+        cwd: staging,
+        env: runtimeEnv(node),
+        stdio: "ignore",
+        windowsHide: true,
+        signal: AbortSignal.any([signal, AbortSignal.timeout(300000)]),
+      });
       const { code } = await closed(spawned);
       signal.throwIfAborted();
       if (code !== 0 || !(await hasRuntime(staging)))
@@ -201,10 +198,7 @@ export class Runtime {
   }
 
   async uninstall() {
-    for (const name of await readdir(this.storage)) {
-      if (isManagedNodeDirectory(name) || /^runtime-\d+\.\d+\.\d+-\d+\.\d+\.\d+(?:\.backup-[a-f0-9-]+)?$/.test(name)) {
-        await rm(join(this.storage, name), { recursive: true, force: true });
-      }
-    }
+    for (const name of await readdir(this.storage))
+      if (isInstall(name)) await rm(join(this.storage, name), { recursive: true, force: true });
   }
 }

@@ -28,6 +28,9 @@ run = "oxfmt ."
 [tasks.package]
 run = "pnpm run package"
 
+[tasks.runtime-lock]
+run = "npm install --prefix runtime --package-lock-only --ignore-scripts --no-audit --no-fund"
+
 [tasks.setup]
 run = "pnpm install --frozen-lockfile"
 

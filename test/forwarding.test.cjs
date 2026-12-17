@@ -14,13 +14,13 @@ test("label managed host processes in Ports without claiming a fixed port", () =
   const processMatcher = new RegExp(pattern);
   assert.equal(
     processMatcher.test(
-      "node /tmp/eliasbenb.pi-vscode-agent/runtime-0.6.4-1.7.0/node_modules/pi-ahp/dist/bin/cli.js --port 31547",
+      "node /tmp/eliasbenb.pi-vscode-agent/runtime-0123456789abcdef/node_modules/pi-ahp/dist/bin/cli.js --port 31547",
     ),
     true,
   );
   assert.equal(
     processMatcher.test(
-      'node "C:\\Pi Storage\\eliasbenb.pi-vscode-agent\\runtime-0.6.4-1.7.0\\node_modules\\pi-ahp\\dist\\bin\\cli.js" --port 31547',
+      'node "C:\\Pi Storage\\eliasbenb.pi-vscode-agent\\runtime-0123456789abcdef\\node_modules\\pi-ahp\\dist\\bin\\cli.js" --port 31547',
     ),
     true,
   );
