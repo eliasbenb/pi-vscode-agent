@@ -8,6 +8,7 @@ interface RunningStatus {
   name: string;
   cwd: string;
   models: number;
+  /** The custom profile the host runs on, if it isn't the managed profile. */
   profile?: string;
   listener: string;
   endpoint: string;
@@ -32,7 +33,7 @@ interface StatusSummary {
   detail: string;
   warning?: boolean;
   badge?: string;
-  action?: "openChat" | "setUp" | "signIn" | "restartHost";
+  action?: "openChat" | "setUp" | "openTerminal" | "restartHost";
 }
 
 /** Shared by the status bar and dashboard. */
@@ -46,10 +47,10 @@ export function describeStatus(state: WindowState): StatusSummary {
         }
       : {
           label: "Sign-in needed",
-          detail: "Pi has no models. Sign in to add a provider.",
+          detail: "Pi has no models. Run /login in a Pi terminal to add a provider.",
           warning: true,
           badge: "warning",
-          action: "signIn",
+          action: "openTerminal",
         };
   if (state.starting) return { label: "Starting", detail: "Pi is starting.", badge: "sync~spin" };
   if (state.restartPending)

@@ -61,6 +61,24 @@ class WorkspaceEdit {
     this.replacements.push({ uri, range, text });
   }
 }
+class RelativePattern {
+  constructor(baseUri, pattern) {
+    Object.assign(this, { baseUri, pattern });
+  }
+}
+
+/** Listeners for one event, which a test fires with `emit`. */
+function emitter() {
+  const listeners = new Set();
+  const event = (listener) => {
+    listeners.add(listener);
+    return { dispose: () => listeners.delete(listener) };
+  };
+  event.emit = (value) => {
+    for (const listener of listeners) listener(value);
+  };
+  return event;
+}
 
 /** A text document backed by a real file, as VS Code opens User Settings or argv.json. */
 function textDocument(uri) {
@@ -145,6 +163,7 @@ function fakeVscode(desktop) {
     FileType,
     Uri,
     Range,
+    RelativePattern,
     WorkspaceEdit,
     TabInputText,
     TabInputTextDiff,
@@ -201,6 +220,18 @@ function fakeVscode(desktop) {
       },
       onDidChangeWorkspaceFolders: () => disposable,
       onDidSaveTextDocument: () => disposable,
+      createFileSystemWatcher(pattern) {
+        const watcher = {
+          pattern,
+          disposed: false,
+          onDidCreate: emitter(),
+          onDidChange: emitter(),
+          onDidDelete: emitter(),
+          dispose: () => void (watcher.disposed = true),
+        };
+        state.watchers.push(watcher);
+        return watcher;
+      },
       onDidChangeConfiguration: (listener) => {
         state.configurationListeners.push(listener);
         return disposable;
@@ -290,6 +321,7 @@ function fakeVscode(desktop) {
         state.closeTerminal.push(listener);
         return disposable;
       },
+      onDidChangeWindowState: (listener) => state.windowState(listener),
     },
     commands: {
       registerCommand(id, run) {
@@ -337,6 +369,8 @@ function fakeVscode(desktop) {
       terminals: [],
       modelCount: 1,
       closeTerminal: [],
+      watchers: [],
+      windowState: emitter(),
       configurationListeners: [],
       progress: [],
       clipboard: "",

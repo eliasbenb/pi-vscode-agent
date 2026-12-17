@@ -1,26 +1,20 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { mkdir, rm } from "node:fs/promises";
+import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { probe } from "#/ahp/client";
-import { LOOPBACK, PiError, PortInUse, validPort } from "#/common";
-import { hostBootstrapEnv } from "#/host/bootstrap";
-import { BROKER_FILE, connectBroker, readBrokerEndpoint } from "#/host/credentials/broker";
-import { type CredentialSource } from "#/host/credentials/source";
+import { HOST_PROCESS_ENV, LOOPBACK, PiError, PortInUse, validPort } from "#/common";
 import { writeFileAtomic } from "#/host/files";
 import { closed, runtimeEnv, type Exit } from "#/host/node";
 
-export interface LaunchOptions {
+interface LaunchOptions {
   node: string;
   cli: string;
   preload: string;
   cwd: string;
-  stateDir: string;
+  stateDirectory: string;
   history: string;
   profileDirectory: string;
-  /** Serve Pi's credentials from VS Code instead of the profile's auth.json. */
-  credentials?: CredentialSource;
   /** 0 lets the system choose. */
   port: number;
   token: string;
@@ -30,13 +24,15 @@ export interface LaunchOptions {
 }
 
 export async function startHost(options: LaunchOptions) {
-  const { node, cli, preload, cwd, stateDir, history, profileDirectory, credentials, port, token, signal } = options;
-  for (const directory of [stateDir, history, profileDirectory])
+  const { node, cli, preload, cwd, stateDirectory, history, profileDirectory, port, token, signal } = options;
+  for (const directory of [stateDirectory, history, profileDirectory])
     await mkdir(directory, { recursive: true, mode: 0o700 });
-  await rm(join(stateDir, BROKER_FILE), { force: true });
   // pi-ahp reads the token from here, which keeps it out of the command line. It rejects port 0 in this file,
   // so `--port` carries the real one.
-  await writeFileAtomic(join(stateDir, "settings.json"), JSON.stringify({ host: LOOPBACK, port: port || 1, token }));
+  await writeFileAtomic(
+    join(stateDirectory, "settings.json"),
+    JSON.stringify({ host: LOOPBACK, port: port || 1, token }),
+  );
   signal.throwIfAborted();
   const child = spawn(
     node,
@@ -45,11 +41,11 @@ export async function startHost(options: LaunchOptions) {
       cwd,
       env: {
         ...runtimeEnv(node),
-        PI_AHP_DIR: stateDir,
+        PI_AHP_DIR: stateDirectory,
         PI_VSCODE_HISTORY: history,
         PI_CODING_AGENT_DIR: profileDirectory,
-        ...hostBootstrapEnv(preload, Boolean(credentials)),
         PI_VSCODE_REMOTE: options.remote ? "1" : undefined,
+        [HOST_PROCESS_ENV]: undefined,
       },
       // Pi stops when stdin closes, so it never outlives the extension host that started it.
       stdio: ["pipe", "ignore", "pipe"],
@@ -61,12 +57,10 @@ export async function startHost(options: LaunchOptions) {
   const exit = closed(child);
   const startup = new AbortController();
   const starting = AbortSignal.any([signal, startup.signal]);
-  const brokered = credentials && attachBroker(stateDir, credentials, starting);
   let stopping: Promise<void> | undefined;
   const stop = () =>
     (stopping ??= (async () => {
       startup.abort();
-      (await brokered?.catch(() => undefined))?.close();
       child.stdin?.end();
       const kill = setTimeout(() => {
         child.kill("SIGKILL");
@@ -79,22 +73,12 @@ export async function startHost(options: LaunchOptions) {
       }
     })());
   try {
-    const [bound, broker] = await Promise.all([waitForListener(child, exit, port, token, starting), brokered]);
+    const bound = await waitForListener(child, exit, port, token, starting);
     const health = await probe({ port: bound, token, signal });
-    return { exit, stop, health, port: bound, broker };
+    return { exit, stop, health, port: bound };
   } catch (error) {
     await stop();
     throw error;
-  }
-}
-
-async function attachBroker(directory: string, source: CredentialSource, signal: AbortSignal) {
-  const deadline = AbortSignal.any([signal, AbortSignal.timeout(30000)]);
-  for (;;) {
-    deadline.throwIfAborted();
-    const endpoint = await readBrokerEndpoint(directory);
-    if (endpoint) return connectBroker(endpoint, source, deadline);
-    await delay(50, undefined, { signal: deadline });
   }
 }
 

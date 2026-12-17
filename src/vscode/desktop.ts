@@ -5,10 +5,11 @@ import { performance } from "node:perf_hooks";
 import { setTimeout as delay } from "node:timers/promises";
 import * as vscode from "vscode";
 import { PiError } from "#/common";
+import { isPortableProfilePath, type DesktopProfile, type ProfileFiles } from "#/host/profile-sync";
 
 const FOLDER = "pi.desktopFolder";
 /** How long a window may hold a desktop lock. */
-export const DESKTOP_LOCK_TTL = 30_000;
+const DESKTOP_LOCK_TTL = 30_000;
 
 export const child = (uri: vscode.Uri, ...parts: string[]) => vscode.Uri.joinPath(uri, ...parts);
 
@@ -147,4 +148,70 @@ export async function withDesktopLock<T>(
     await remove(own).catch(() => {});
     await remove(lock).catch(() => {});
   }
+}
+
+const isLink = (type: vscode.FileType) => (type & vscode.FileType.SymbolicLink) !== 0;
+
+/**
+ * The managed profile on the desktop, over VS Code's file API, even when the extension runs remotely. Reads skip
+ * symbolic links, and writes refuse to go through them. `assertHeld` guards each write with the desktop lock.
+ */
+export function desktopProfile(folder: vscode.Uri, assertHeld: () => Promise<void>): DesktopProfile {
+  const fs = vscode.workspace.fs;
+  const uriOf = (path: string) => child(folder, ...path.split("/"));
+
+  async function parents(path: string, create: boolean) {
+    let parent = folder;
+    for (const part of path.split("/").slice(0, -1)) {
+      parent = child(parent, part);
+      const info = await ifPresent(fs.stat(parent));
+      if (info?.type === vscode.FileType.Directory) continue;
+      if (info) throw new PiError(`Can't save the managed profile file ${path}: a parent is not a directory.`);
+      if (!create) return false;
+      await fs.createDirectory(parent);
+    }
+    return true;
+  }
+
+  return {
+    async read(signal) {
+      const files: ProfileFiles = new Map();
+      const root = await ifPresent(fs.stat(folder));
+      signal.throwIfAborted();
+      if (!root) return files;
+      if (root.type !== vscode.FileType.Directory)
+        throw new PiError("Use a regular directory for the managed Pi profile, not a file or symbolic link.");
+      async function walk(directory: vscode.Uri, prefix: string) {
+        for (const [name, type] of await fs.readDirectory(directory)) {
+          signal.throwIfAborted();
+          const path = `${prefix}${name}`;
+          if (!isPortableProfilePath(path) || isLink(type)) continue;
+          const uri = child(directory, name);
+          if (type === vscode.FileType.Directory) await walk(uri, `${path}/`);
+          else if (type === vscode.FileType.File) files.set(path, await fs.readFile(uri));
+        }
+      }
+      await walk(folder, "");
+      return files;
+    },
+
+    async write(path, contents) {
+      await assertHeld();
+      await fs.createDirectory(folder);
+      await parents(path, true);
+      await fs.writeFile(uriOf(path), contents);
+    },
+
+    async delete(path) {
+      await assertHeld();
+      if (!(await parents(path, false))) return;
+      await ifPresent(fs.delete(uriOf(path), { useTrash: false }));
+      const parts = path.split("/").slice(0, -1);
+      for (; parts.length; parts.pop()) {
+        const directory = uriOf(parts.join("/"));
+        if ((await ifPresent(fs.readDirectory(directory)))?.length !== 0) return;
+        await ifPresent(fs.delete(directory, { useTrash: false }));
+      }
+    },
+  };
 }

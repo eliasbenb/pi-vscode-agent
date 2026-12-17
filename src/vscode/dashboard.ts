@@ -1,14 +1,13 @@
 import * as vscode from "vscode";
 import { commandId } from "#/commands";
 import { isRecord, PiError } from "#/common";
-import { parseProfileDirectory } from "#/host/profile";
 import { actionLabel, dashboardHtml, type DashboardAction } from "#/vscode/dashboard-view";
-import { configuredProfile, pickHostProfileFolder, PROFILE_SETTING, type ProfileCommands } from "#/vscode/profile";
+import { configuredProfile, parseProfileDirectory, pickProfileFolder, PROFILE_SETTING } from "#/vscode/profile";
 import { describeStatus, hostDetails, STALE_AGENTS_LINK, type WindowState } from "#/vscode/status";
 import { AUTO_START_SETTING, checkTrust, environmentLabel } from "#/vscode/workspace";
 
 type Feedback = { scope: "action" | "autoStart" | "profile"; text: string; error?: boolean };
-const PROFILE_ACTIONS = ["chooseProfileFolder", "revealManagedProfile", "importProfile", "openHostProfile"] as const;
+const PROFILE_ACTIONS = ["chooseProfileFolder", "openProfileFolder"] as const;
 
 /** One editor tab per window. Reuse the existing commands for operations on Pi. */
 export class PiDashboard implements vscode.Disposable {
@@ -20,7 +19,7 @@ export class PiDashboard implements vscode.Disposable {
   constructor(
     private readonly extensionUri: vscode.Uri,
     private readonly windowState: () => WindowState,
-    private readonly profiles: Pick<ProfileCommands, "revealManagedProfile" | "openHostProfile">,
+    private readonly openProfileFolder: () => Promise<void>,
   ) {}
 
   get visible() {
@@ -46,7 +45,8 @@ export class PiDashboard implements vscode.Disposable {
     panel.webview.html = dashboardHtml(panel.webview, assets);
   }
 
-  openProfile() {
+  /** Opens the dashboard at its profile section, as Pi: Edit Profile. */
+  focusProfile() {
     checkTrust();
     this.profileFocus++;
     this.open();
@@ -74,9 +74,9 @@ export class PiDashboard implements vscode.Disposable {
     const summary = describeStatus(state);
     const actions: DashboardAction[] = ["showDiagnostics", "openSettings"];
     if (trusted) {
-      actions.push("signOut", ...PROFILE_ACTIONS);
+      actions.push(...PROFILE_ACTIONS);
       if (hasFolders) {
-        actions.push("configurePorts", "signIn");
+        actions.push("configurePorts", "openTerminal");
         if (state.api !== "unsupported") {
           actions.push("setUp", "setUpAgents", "reinstallRuntime");
           if (state.enabled || host) actions.push("restartHost");
@@ -105,7 +105,6 @@ export class PiDashboard implements vscode.Disposable {
       inheritedAutoStart: (autoStart?.globalValue ?? autoStart?.defaultValue) !== false,
       canEditProfile: trusted,
       profileFocus: this.profileFocus,
-      hostProfile: host ? host.profile : custom,
       profile,
       profilePending: Boolean(host && host.profile !== custom),
       busy: this.busy,
@@ -170,16 +169,10 @@ export class PiDashboard implements vscode.Disposable {
         return vscode.commands.executeCommand("workbench.action.chat.open");
       case "openSettings":
         return vscode.commands.executeCommand("workbench.action.openSettings", "@ext:eliasbenb.pi-vscode-agent");
-      case "revealManagedProfile":
-        return this.profiles.revealManagedProfile();
-      case "openHostProfile":
-        return this.profiles.openHostProfile(state.hostProfile);
+      case "openProfileFolder":
+        return this.openProfileFolder();
       case "chooseProfileFolder": {
-        const folder = await pickHostProfileFolder(
-          "Choose Profile Folder on This Host",
-          "Choose Folder",
-          state.profile,
-        );
+        const folder = await pickProfileFolder(state.profile);
         if (folder && panel === this.panel)
           await panel.webview.postMessage({ type: "profilePath", path: folder.fsPath });
         return;

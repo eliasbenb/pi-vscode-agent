@@ -1,9 +1,8 @@
-import { execFile, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { copyFile, mkdtemp, readdir, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
-import { promisify } from "node:util";
 import { isRecord, PiError, sha256 } from "#/common";
 import { ifExists, readJson } from "#/host/files";
 import { withLock } from "#/host/locks";
@@ -17,33 +16,6 @@ const HOST_CLI = join("node_modules", AHP_PACKAGE, "dist", "bin", "cli.js");
 const PI_CLI = join("node_modules", PI_PACKAGE, "dist", "bundle", "cli.js");
 /** Runtimes and Node.js copies this extension installs in its storage, whichever version installed them. */
 const isInstall = (name: string) => name.startsWith("runtime-") || isManagedNodeDirectory(name);
-const runNode = promisify(execFile);
-
-// Load provider metadata on the managed Node, without reading credentials or refreshing catalogs.
-const LIST_LOGIN_PROVIDERS = `
-import { ModelRuntime } from ${JSON.stringify(PI_PACKAGE)};
-const runtime = await ModelRuntime.create({
-  allowModelNetwork: false,
-  refreshOnCreate: false,
-  credentials: {
-    read: async () => undefined,
-    list: async () => [],
-    modify: async () => { throw new Error('Discovery cannot write credentials'); },
-    delete: async () => { throw new Error('Discovery cannot delete credentials'); },
-  },
-});
-const providers = runtime.getProviders().map(({ id, name, auth }) => ({
-  id, name, oauth: Boolean(auth?.oauth), apiKey: Boolean(auth?.apiKey?.login),
-}));
-console.log(JSON.stringify(providers.filter(({ oauth, apiKey }) => oauth || apiKey)));
-`;
-
-export interface LoginProvider {
-  id: string;
-  name: string;
-  oauth: boolean;
-  apiKey: boolean;
-}
 
 async function versionAt(root: string, name: string) {
   const manifest = await readJson(join(root, "node_modules", name, "package.json"));
@@ -112,43 +84,6 @@ export class Runtime {
         return `${name} ${version} (${join(this.directory, "node_modules", name)})`;
       }),
     );
-  }
-
-  async loginProviders(node: string, agentDirectory: string, signal: AbortSignal): Promise<LoginProvider[]> {
-    const { stdout } = await runNode(node, ["--input-type=module", "--eval", LIST_LOGIN_PROVIDERS], {
-      cwd: this.directory,
-      env: { ...runtimeEnv(node), PI_CODING_AGENT_DIR: agentDirectory, PI_OFFLINE: "1" },
-      windowsHide: true,
-      signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
-      maxBuffer: 128 * 1024,
-    });
-    const providers: unknown = JSON.parse(stdout);
-    if (!Array.isArray(providers)) throw new PiError("Pi returned an invalid provider list.");
-    return providers
-      .filter(
-        (provider: unknown): provider is LoginProvider =>
-          isRecord(provider) &&
-          typeof provider.id === "string" &&
-          /^[a-z0-9][a-z0-9._-]*$/i.test(provider.id) &&
-          typeof provider.name === "string" &&
-          typeof provider.oauth === "boolean" &&
-          typeof provider.apiKey === "boolean" &&
-          (provider.oauth || provider.apiKey),
-      )
-      .sort((left, right) => left.name.localeCompare(right.name) || left.id.localeCompare(right.id));
-  }
-
-  async logout(node: string, profile: string, provider: string, signal: AbortSignal) {
-    try {
-      await runNode(node, [this.piCli, "auth", "logout", provider], {
-        env: { ...runtimeEnv(node), PI_CODING_AGENT_DIR: profile, PI_OFFLINE: "1" },
-        windowsHide: true,
-        signal: AbortSignal.any([signal, AbortSignal.timeout(20_000)]),
-      });
-    } catch {
-      signal.throwIfAborted();
-      throw new PiError("Pi couldn't sign out of this profile. Try signing out from Pi directly.");
-    }
   }
 
   withInstallation<T>(signal: AbortSignal, work: (signal: AbortSignal) => Promise<T>) {

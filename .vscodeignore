@@ -7,7 +7,6 @@
 !CHANGELOG.md
 !dist/extension.cjs
 !dist/host-preload.mjs
-!dist/sdk-preload.cjs
 !runtime/package.json
 !runtime/package-lock.json
 !LICENSE

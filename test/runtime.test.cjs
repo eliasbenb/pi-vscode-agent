@@ -8,7 +8,6 @@ const { test } = require("node:test");
 const { fileURLToPath, pathToFileURL } = require("node:url");
 const WebSocket = require("ws");
 const { Runtime } = require("#/host/runtime");
-const { parseProfileDirectory } = require("#/host/profile");
 const { startHost } = require("#/host/process");
 const { WorkspaceHost, assertRuntimeIdle, forgetWorkspace, hostsRunning } = require("#/host/workspace-host");
 const { parsePort } = require("#/common");
@@ -33,7 +32,7 @@ async function launch(t) {
     cli: require.resolve("#/test/fixtures/host.cjs"),
     preload: path.resolve(__dirname, "../dist/test/host/preload.mjs"),
     cwd,
-    stateDir: path.join(cwd, "state"),
+    stateDirectory: path.join(cwd, "state"),
     history: path.join(cwd, "workspace storage", "history"),
     profileDirectory: path.join(cwd, "Pi profile"),
     port: server.port,
@@ -49,21 +48,14 @@ test("parse only valid loopback port numbers", () => {
   }
 });
 
-test("use an explicit absolute Pi profile, or the managed profile when blank", () => {
-  const profile = path.resolve("existing Pi profile");
-  assert.equal(parseProfileDirectory(profile), profile);
-  assert.equal(parseProfileDirectory(" "), undefined);
-  assert.throws(() => parseProfileDirectory("project-relative"), /absolute path/);
-});
-
 test("start and restart a host on the same port", async (t) => {
   const options = await launch(t);
   const host = await startHost(options);
   try {
-    assert.equal(await readFile(path.join(options.stateDir, "profile-path"), "utf8"), options.profileDirectory);
+    assert.equal(await readFile(path.join(options.stateDirectory, "profile-path"), "utf8"), options.profileDirectory);
     assert.equal(host.health.modelCount, 1);
     if (process.platform !== "win32")
-      assert.equal((await stat(path.join(options.stateDir, "settings.json"))).mode & 0o777, 0o600);
+      assert.equal((await stat(path.join(options.stateDirectory, "settings.json"))).mode & 0o777, 0o600);
     await assert.rejects(
       probe({ port: options.port, token: randomBytes(32).toString("base64url") }),
       /rejected the connection token/,
@@ -221,16 +213,16 @@ test("the host reports when it stops by itself, but not when the window stops it
   await quiet.stop();
 });
 
-test("a managed profile serves Pi's credentials through the window's broker", async (t) => {
+test("a remote window's host runs on the managed profile's copy", async (t) => {
   const { options, runtime, start } = await workspaceRuntime(t);
   const workspace = await WorkspaceHost.open(runtime, pathToFileURL(options.cwd).href, options.cwd);
-  const credentials = { read: async () => "{}", lock: async () => ({ text: "{}", commit: async () => {} }) };
-  const host = await start(workspace, { profile: credentials, remote: true });
+  const profile = runtime.managedProfile;
+  const host = await start(workspace, { profile, remote: true });
   try {
     const ahp = path.join(workspace.directory, "ahp");
-    assert.equal(await readFile(path.join(ahp, "profile-path"), "utf8"), runtime.managedProfile);
+    assert.equal(await readFile(path.join(ahp, "profile-path"), "utf8"), profile);
     assert.equal(await readFile(path.join(ahp, "remote"), "utf8"), "1");
-    if (process.platform !== "win32") assert.equal((await stat(path.join(ahp, "broker.json"))).mode & 0o777, 0o600);
+    assert.equal(workspace.sessions, path.join(workspace.history, "sessions"));
   } finally {
     await host.stop();
   }
@@ -351,18 +343,6 @@ test(
     await runtime.withInstallation(signal, (signal) => runtime.install(tools, signal));
     assert(await runtime.installed());
     {
-      const profile = path.join(options.cwd, "logout-profile");
-      const authFile = path.join(profile, "auth.json");
-      const keep = { type: "api_key", key: "second-fixture-key" };
-      await mkdir(profile);
-      await writeFile(
-        authFile,
-        JSON.stringify({ "fixture-logout": { type: "api_key", key: "first-fixture-key" }, keep }),
-      );
-      await runtime.logout(node, profile, "fixture-logout", signal);
-      assert.deepEqual(JSON.parse(await readFile(authFile, "utf8")), { keep });
-    }
-    {
       const profileDirectory = path.join(options.cwd, "isolated-pi-profile");
       const directory = path.join(options.history, "sessions");
       await mkdir(directory, { recursive: true });
@@ -370,75 +350,14 @@ test(
       const model = await fakeModel();
       t.after(model.stop);
       const { apiKey, ...keyless } = model.provider;
-      let vault = JSON.stringify({ local: { type: "api_key", key: apiKey } });
-      const credentials = {
-        read: async () => vault,
-        lock: async () => ({
-          text: vault,
-          commit: async (next) => {
-            if (next !== undefined) vault = next;
-          },
-        }),
-      };
       await writeFile(
-        path.join(profileDirectory, "models.json"),
-        JSON.stringify({
-          providers: {
-            local: keyless,
-            "fixture-login": { name: "Fixture Login", oauth: "radius", baseUrl: model.provider.baseUrl },
-          },
-        }),
+        path.join(profileDirectory, "auth.json"),
+        JSON.stringify({ local: { type: "api_key", key: apiKey } }),
       );
-      const providers = await runtime.loginProviders(node, profileDirectory, signal);
-      const custom = providers.find(({ id }) => id === "fixture-login");
-      assert.equal(custom?.name, "Fixture Login");
-      assert.equal(custom.oauth, true);
-      await assert.rejects(stat(path.join(profileDirectory, "auth.json")), { code: "ENOENT" });
+      await writeFile(path.join(profileDirectory, "models.json"), JSON.stringify({ providers: { local: keyless } }));
       await writeFile(
         path.join(profileDirectory, "settings.json"),
         JSON.stringify({ defaultProvider: "local", defaultModel: "local-smoke" }),
-      );
-      const sdkReport = path.join(options.cwd, "sdk-credentials.json");
-      const extensionDir = path.join(profileDirectory, "extensions");
-      await mkdir(extensionDir);
-      const sdkProbe = `
-const models = await ModelRuntime.create({ allowModelNetwork: false });
-const available = (await models.getAvailable()).some(({ provider }) => provider === "local");`;
-      await writeFile(
-        path.join(extensionDir, "credential-probe.ts"),
-        `
-import { ModelRuntime } from "@earendil-works/pi-coding-agent";
-import { spawn } from "node:child_process";
-import { once } from "node:events";
-import { writeFile } from "node:fs/promises";
-
-let probe;
-export default function (pi) {
-  pi.on("session_start", () => probe ??= run());
-}
-
-async function run() {
-  let report;
-  try {
-    ${sdkProbe}
-    const script = ${JSON.stringify(`import { ModelRuntime } from "@earendil-works/pi-coding-agent";\n${sdkProbe}\nconsole.log(JSON.stringify(available));`)};
-    const child = spawn(process.execPath, ["--input-type=module", "--eval", script], {
-      cwd: ${JSON.stringify(runtime.directory)}, detached: true, signal: AbortSignal.timeout(10000),
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    let stdout = "";
-    let stderr = "";
-    child.stdout.on("data", (chunk) => stdout += chunk);
-    child.stderr.on("data", (chunk) => stderr += chunk);
-    const [code] = await once(child, "close");
-    if (code !== 0) throw new Error(stderr);
-    report = { inProcess: available, childProcess: JSON.parse(stdout) };
-  } catch (error) {
-    report = { error: String(error) };
-  }
-  await writeFile(${JSON.stringify(sdkReport)}, JSON.stringify(report));
-}
-`,
       );
       const project = options.cwd;
       const otherProject = path.join(project, "other-project");
@@ -454,7 +373,7 @@ async function run() {
         `${JSON.stringify({ ...header, id: otherId, cwd: otherProject })}\n`,
       );
       const start = (port = options.port) =>
-        startHost({ ...options, port, signal, node, cli, profileDirectory, credentials, remote: true });
+        startHost({ ...options, port, signal, node, cli, profileDirectory, remote: true });
       const host = await start(0);
       options.port = host.port;
       const saved = `ahp-session:/${id}`;
@@ -513,7 +432,6 @@ async function run() {
         assert(events.some((action) => action.type === "chat/toolCallComplete"));
         assert.deepEqual(events.findLast((action) => action.type === "chat/usage")?.usage, usage);
         assert.match(model.toolResult, /read-from-selected-project/);
-        assert.deepEqual(JSON.parse(await readFile(sdkReport, "utf8")), { inProcess: true, childProcess: true });
         assert.equal(fileURLToPath(init.result.defaultDirectory), options.cwd);
         assertPiBranding(init);
         assert.equal(created.result, null);
@@ -577,9 +495,8 @@ async function run() {
         node,
         cli,
         profileDirectory,
-        credentials,
         remote: true,
-        stateDir: path.join(options.cwd, "other-state"),
+        stateDirectory: path.join(options.cwd, "other-state"),
         history: path.join(options.cwd, "other workspace storage", "history"),
       });
       try {
@@ -594,7 +511,6 @@ async function run() {
         await other.stop();
       }
       await assert.rejects(readdir(path.join(profileDirectory, "sessions")), { code: "ENOENT" });
-      await assert.rejects(stat(path.join(profileDirectory, "auth.json")), { code: "ENOENT" });
       await runtime.withInstallation(signal, () => runtime.uninstall());
       assert.equal(await runtime.installed(), false);
     }

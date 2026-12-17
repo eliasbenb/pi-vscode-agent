@@ -82,17 +82,19 @@ _Note: for testers (unstable), the extension is also automatically built against
 
 ### Set up Pi
 
-**For most users:** Run **Pi: Sign In**, choose a provider, and complete the sign-in. You can also choose **Open Pi and run /login myself** to perform the sign-in manually. Close the login terminal when you're done so the extension can save your sign-in. The managed profile stores credentials in VS Code's secret storage and shares them across your workspaces, including remotes.
+**For most users:** Run **Pi: Open Terminal**, then run `/login` in Pi and choose a provider. Exit Pi when you're done, then run **Pi: Restart Host** so Chat loads your models. Sign out with `/logout` the same way.
 
-**Already have credentials or a Pi profile?**
+**Already have a Pi profile?**
 
-- **Import a copy:** Run **Pi: Import Profile** and select your Pi profile folder (usually `~/.pi/agent`). This replaces the managed profile's sign-ins, `settings.json`, and `models.json`. It doesn't copy chats, skills, or extensions.
-- **Use your existing profile in place:** In **Pi: Edit Profile**, choose **Use a Pi Profile on This Machine Instead**. Set `piAgent.profileDirectory` to the profile's absolute path on that machine.
-- **Use environment variables:** Set your provider's variables in the environment VS Code uses to start Pi on the workspace host. You can skip **Pi: Sign In** for that provider.
+- **Copy it in:** Run **Pi: Edit Profile**, choose **Open Profile Folder**, and copy files such as `auth.json`, `settings.json`, `models.json`, and your skills from your Pi profile (usually `~/.pi/agent`).
+- **Use it in place:** In **Pi: Edit Profile**, set the profile directory to its absolute path on the machine running Pi. This sets `piAgent.profileDirectory`.
+- **Use environment variables:** Set your provider's variables in the environment VS Code uses to start Pi on the workspace host. You can skip `/login` for that provider.
 
-**Directly edit a Pi profile:** Run **Pi: Edit Profile** and choose **Reveal Profile Folder in File Explorer** to open the profile's folder directory. You can edit `settings.json` and `models.json` directly, or add skills, prompts, and instructions.
+**Use Pi in a terminal:** Run **Pi: Open Terminal** to run Pi with the same profile and chats as Chat. Either can continue the other's conversations.
 
-When a host starts, Pi copies the managed profile's portable files, including nested files and assets, from the desktop to that host. The copy is one-way: edit the original profile, not the host's copy. Credential files, installed dependencies, caches, session history, and symbolic links are not copied. File contents are copied, not permissions. Declare Pi packages in `settings.json` so they can be installed on each host.
+**Edit the profile:** Run **Pi: Edit Profile** and choose **Open Profile Folder**. You can edit `settings.json` and `models.json`, or add skills, prompts, and instructions.
+
+The managed profile lives on your desktop, and each host runs Pi on its own copy. The two sync both ways when a host starts, while it runs, and when a Pi terminal exits. A change on one side reaches the other. When both sides change the same file, `auth.json`, `settings.json`, and other JSON files merge by top-level key; for other files, the desktop's version wins. Hosts share sign-ins, settings, models, instructions, extensions, skills, prompts, themes, and agents. Installed dependencies, caches, session history, and symbolic links stay on each host. To reset a host's copy, delete its profile folder: the next sync restores it from your desktop. File contents are synced, not permissions. Declare Pi packages in `settings.json` so they can be installed on each host.
 
 Run **Pi: Restart Host** after changing the profile so the updates reach Chat.
 
@@ -125,10 +127,8 @@ Click the Pi icon in the status bar, or run **Pi: Open Dashboard**, to see host 
 | **Pi: Open Dashboard**       | See host status, change settings, and run Pi commands.                 |
 | **Pi: Set Up Chat**          | Install Pi and add this workspace's host to its window's Chat.         |
 | **Pi: Set Up Agents Window** | Copy the URL that adds this host to the Agents window.                 |
-| **Pi: Sign In**              | Sign in to a model provider.                                           |
-| **Pi: Sign Out**             | Sign out of a provider in the managed profile.                         |
-| **Pi: Edit Profile**         | Edit settings or models, reveal the folder, or switch profiles.        |
-| **Pi: Import Profile**       | Copy sign-ins, `settings.json`, and `models.json` from a Pi folder.    |
+| **Pi: Open Terminal**        | Run Pi in a terminal with Chat's profile and chats.                    |
+| **Pi: Edit Profile**         | Open the profile folder, or switch to a profile on this host.          |
 | **Pi: Restart Host**         | Apply sign-ins, profile changes, and new models.                       |
 | **Pi: Reinstall Runtime**    | Reinstall Pi's pinned runtime in this environment.                     |
 | **Pi: Configure Ports**      | Fix the listener port, or forward the port yourself on a remote.       |

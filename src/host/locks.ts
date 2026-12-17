@@ -5,7 +5,7 @@ import { isRecord, PiError } from "#/common";
 /** A lock whose holder stops refreshing it for this long, say because its extension host died, is free to take. */
 const STALE = 30_000;
 
-export interface HeldLock {
+interface HeldLock {
   /** Aborts if another process takes the lock over because this one stalled. */
   lost: AbortSignal;
   release(): Promise<void>;
@@ -49,6 +49,32 @@ export async function withLock<T>(
     return await work(held);
   } finally {
     await lock.release();
+  }
+}
+
+/**
+ * Runs `work` holding the proper-lockfile lock that another program takes before it changes `file`, resolving
+ * symbolic links first when that program does. Returns undefined without running `work` if the other program keeps
+ * the lock for a few seconds. A file that doesn't exist yet has no lock to take.
+ */
+export async function tryWithFileLock<T>(file: string, realpath: boolean, work: () => Promise<T>) {
+  const { default: lockfile } = await import("proper-lockfile");
+  let release: () => Promise<void>;
+  try {
+    release = await lockfile.lock(file, {
+      realpath,
+      stale: STALE,
+      retries: { retries: 8, minTimeout: 50, maxTimeout: 500 },
+      onCompromised: () => {},
+    });
+  } catch (error) {
+    if (!isRecord(error) || (error.code !== "ELOCKED" && error.code !== "ENOENT")) throw error;
+    return error.code === "ENOENT" ? work() : undefined;
+  }
+  try {
+    return await work();
+  } finally {
+    await release().catch(() => {});
   }
 }
 

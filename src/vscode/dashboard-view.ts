@@ -6,11 +6,10 @@ const EXTRA_ACTION_LABELS = {
   openChat: "Open Chat",
   openSettings: "Open VS Code Settings",
   chooseProfileFolder: "Choose Folder...",
-  revealManagedProfile: "Reveal Managed Profile",
-  openHostProfile: "Open Host Profile",
+  openProfileFolder: "Open Profile Folder",
 } as const;
 
-const ACTION_LABELS = { ...COMMANDS, ...EXTRA_ACTION_LABELS, importProfile: "Import from Host..." };
+const ACTION_LABELS = { ...COMMANDS, ...EXTRA_ACTION_LABELS };
 export type DashboardAction = Exclude<Command, "openDashboard" | "editProfile"> | keyof typeof EXTRA_ACTION_LABELS;
 export const actionLabel = (action: DashboardAction) => ACTION_LABELS[action];
 
@@ -97,12 +96,11 @@ export function dashboardHtml(webview: vscode.Webview, assets: vscode.Uri) {
     </header>
     <div class="row" data-action-group hidden>
       <div>
-        <h3>Model providers</h3>
-        <p id="profile-credentials" class="secondary"></p>
+        <h3>Pi terminal</h3>
+        <p id="profile-terminal" class="secondary"></p>
       </div>
       <div class="actions">
-        ${button("signIn")}
-        ${button("signOut")}
+        ${button("openTerminal")}
       </div>
     </div>
     <div id="profile-editor" role="group" aria-label="${COMMANDS.editProfile}" hidden>
@@ -123,21 +121,11 @@ export function dashboardHtml(webview: vscode.Webview, assets: vscode.Uri) {
       </form>
       <div class="row">
         <div>
-          <h3>Managed profile</h3>
-          <p class="secondary">Open the original on your desktop, or import settings, models, and sign-ins from this host.</p>
+          <h3>Profile folder</h3>
+          <p id="profile-folder-hint" class="secondary"></p>
         </div>
         <div class="actions">
-          ${button("revealManagedProfile")}
-          ${button("importProfile")}
-        </div>
-      </div>
-      <div class="row">
-        <div>
-          <h3>Host profile</h3>
-          <p id="host-profile-hint" class="secondary"></p>
-        </div>
-        <div class="actions">
-          ${button("openHostProfile")}
+          ${button("openProfileFolder")}
         </div>
       </div>
     </div>

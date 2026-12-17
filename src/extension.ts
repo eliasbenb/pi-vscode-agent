@@ -10,11 +10,11 @@ import { PROPOSAL } from "#/vscode/argv";
 import { PiDashboard } from "#/vscode/dashboard";
 import { pickAndDeleteSession } from "#/vscode/delete-session";
 import { FORWARDING_SETTING, type EditorEndpoint } from "#/vscode/forwarding";
-import { ManagedProfile } from "#/vscode/managed-profile";
 import { askPort, checkForwarding, editorEndpoint, type Forwarding } from "#/vscode/ports";
-import { customProfile, PROFILE_SETTING, ProfileCommands } from "#/vscode/profile";
+import { customProfile, PiProfile, PROFILE_SETTING } from "#/vscode/profile";
 import { RuntimeSetup } from "#/vscode/runtime-setup";
 import { PiStatus, type WindowState } from "#/vscode/status";
+import { openPiTerminal } from "#/vscode/terminal";
 import {
   assertWorkspaceFolder,
   AUTO_START_SETTING,
@@ -45,8 +45,8 @@ interface Connection {
   folder: vscode.Uri;
   host: RunningHost;
   node: string;
-  /** The custom profile the host started with, if any. */
-  profile: string | undefined;
+  /** The profile the host started with. */
+  profile: PiProfile;
   endpoint: EditorEndpoint;
 }
 
@@ -55,7 +55,6 @@ const redact = (text: string) => text.replace(/[A-Za-z0-9_-]{43}/g, "<redacted>"
 
 class PiExtension {
   private readonly runtime: Runtime;
-  private readonly profiles: ProfileCommands;
   /** VS Code reads argv.json only when it starts, so this can't change while the extension runs. */
   private readonly api = apiState();
   private readonly lifetime = new AbortController();
@@ -75,11 +74,11 @@ class PiExtension {
   constructor(private readonly context: vscode.ExtensionContext) {
     this.runtime = Runtime.load(context.globalStorageUri.fsPath, context.asAbsolutePath("runtime"));
     this.saved = readPreferences(context.workspaceState.get(PREFERENCES));
-    this.profiles = new ProfileCommands(context, this.runtime, this.lifetime.signal, {
-      notify: (message) => this.commandNotice(vscode.window.showInformationMessage, message),
-      report: (error) => this.report(error),
-    });
-    this.dashboard = new PiDashboard(context.extensionUri, () => this.windowState(), this.profiles);
+    this.dashboard = new PiDashboard(
+      context.extensionUri,
+      () => this.windowState(),
+      () => this.openProfileFolder(),
+    );
   }
 
   activate() {
@@ -91,10 +90,8 @@ class PiExtension {
       vscode.commands.registerCommand(commandId("openDashboard"), () => this.dashboard.open()),
       command("setUp", () => this.connect("setup")),
       command("setUpAgents", () => this.agentsWindow()),
-      command("signIn", () => this.profiles.signIn()),
-      command("signOut", () => this.profiles.signOut()),
-      command("editProfile", async () => this.dashboard.openProfile()),
-      command("importProfile", () => this.profiles.importProfile()),
+      command("openTerminal", () => this.openTerminal()),
+      command("editProfile", async () => this.dashboard.focusProfile()),
       command("restartHost", () => this.connect("restart")),
       command("reinstallRuntime", () => this.connect("update")),
       command("configurePorts", () => this.configurePorts()),
@@ -142,7 +139,6 @@ class PiExtension {
   async deactivate() {
     this.lifetime.abort();
     this.dashboard.dispose();
-    await this.profiles.dispose();
     await this.disconnect().catch(() => {});
   }
 
@@ -175,7 +171,7 @@ class PiExtension {
         name: connection.name,
         cwd: connection.workspace.cwd,
         models: connection.host.health.modelCount,
-        profile: connection.profile,
+        profile: connection.profile.custom,
         listener: `${LOOPBACK}:${connection.host.port}`,
         endpoint: `${connection.endpoint.address} (${connection.endpoint.method})`,
         runtime: this.runtime.label,
@@ -254,9 +250,10 @@ class PiExtension {
     try {
       next = customProfile();
     } catch (error) {
-      return this.report(error);
+      this.report(error);
+      return;
     }
-    if (next !== connection.profile && this.connection === connection && !this.dashboard.visible)
+    if (next !== connection.profile.custom && this.connection === connection && !this.dashboard.visible)
       this.commandNotice(
         vscode.window.showInformationMessage,
         "Pi keeps using its previous profile until the host restarts. Run Pi: Restart Host to apply it.",
@@ -315,18 +312,16 @@ class PiExtension {
     if (!(await this.requireApi(interactive, identity.uri))) return;
     checkForwarding();
     if (mode === "setup" && this.connection) return;
-    const folder = (await selectFolder(this.saved.folder, interactive))?.uri;
-    if (!folder) return;
-    const workspace = await WorkspaceHost.open(this.runtime, identity.uri, folder.fsPath);
-    await assertWorkspaceFolder(folder, workspace.cwd);
-    const custom = customProfile();
+    const opened = await this.openWorkspace(identity.uri, interactive);
+    if (!opened) return;
+    const { folder, workspace } = opened;
     const setup = await RuntimeSetup.plan(
       this.runtime,
       mode === "update" ? "reinstall" : interactive ? "start" : "restore",
       this.lifetime.signal,
     );
     if (!setup) return;
-    const profile = custom ?? (await ManagedProfile.open(this.context, interactive));
+    const profile = await PiProfile.open(this.context, this.runtime, interactive);
     const tools = await setup.prepare(() => this.disconnect());
     if (!tools) return;
     const { node } = tools;
@@ -341,16 +336,18 @@ class PiExtension {
     try {
       const host = await scope.run(async (signal) => {
         await assertWorkspaceFolder(folder, workspace.cwd);
-        if (typeof profile !== "string") await profile.syncTo(this.runtime.managedProfile, signal);
-        return (scope.host = await workspace.start({
+        await profile.sync(signal);
+        const started = await workspace.start({
           node,
           preload: this.context.asAbsolutePath("dist/host-preload.mjs"),
-          profile,
+          profile: profile.directory,
           port,
           remote: Boolean(vscode.env.remoteName),
           signal,
           onFailure: (error) => this.invalidate(scope, error, interactive || this.connection?.scope === scope),
-        }));
+        });
+        scope.host = started;
+        return started;
       });
       const endpoint = await editorEndpoint(
         host.port,
@@ -365,17 +362,19 @@ class PiExtension {
         folder,
         host,
         node,
-        profile: custom,
+        profile,
         endpoint,
       };
       await this.publish(connection, port);
       if (scope.signal.aborted) return;
+      profile.watch(scope.signal, (error) => this.report(error, false));
       this.connecting = false;
       this.render();
       this.log(
         `Pi started in ${environmentLabel()} for ${identity.uri}: ${workspace.cwd}\nListener: ${LOOPBACK}:${host.port}; editor: ${endpoint.address} (${endpoint.method}); ${host.health.modelCount} model(s).`,
       );
-      if (host.health.modelCount === 0) this.log("Pi has no models. Run Pi: Sign In to add a provider.");
+      if (host.health.modelCount === 0)
+        this.log("Pi has no models. Run /login in Pi: Open Terminal to add a provider.");
       this.logStaleAgentsLink(connection);
     } catch (error) {
       if (!scope.signal.aborted) throw error;
@@ -383,6 +382,51 @@ class PiExtension {
       this.connecting = false;
       if (this.connection?.scope !== scope) await this.disconnect(scope);
     }
+  }
+
+  /** The workspace's host, in the folder its chats start in. */
+  private async openWorkspace(identity: string, interactive: boolean) {
+    const folder = (await selectFolder(this.saved.folder, interactive))?.uri;
+    if (!folder) return;
+    const workspace = await WorkspaceHost.open(this.runtime, identity, folder.fsPath);
+    await assertWorkspaceFolder(folder, workspace.cwd);
+    return { folder, workspace };
+  }
+
+  private async openTerminal() {
+    checkEnvironment();
+    const workspace =
+      this.connection?.workspace ?? (await this.openWorkspace(workspaceIdentity().uri, true))?.workspace;
+    if (!workspace) return;
+    const node = await this.installedNode();
+    const profile = await PiProfile.open(this.context, this.runtime, true);
+    await profile.sync(this.lifetime.signal);
+    const signIns = await profile.signIns();
+    const closed = () =>
+      void this.enqueue(async () => {
+        await profile.sync(this.lifetime.signal);
+        if (this.connection && (await profile.signIns()) !== signIns)
+          this.commandNotice(
+            vscode.window.showInformationMessage,
+            "Your Pi sign-ins changed. Run Pi: Restart Host so Chat loads them.",
+          );
+      });
+    this.context.subscriptions.push(
+      openPiTerminal({ node, cli: this.runtime.piCli, profile: profile.directory, workspace }, closed),
+    );
+  }
+
+  private async openProfileFolder() {
+    checkTrust();
+    const profile = await PiProfile.open(this.context, this.runtime, true);
+    await profile.openFolder(this.lifetime.signal);
+  }
+
+  private async installedNode() {
+    if (!(await this.runtime.installed())) throw new PiError("Pi isn't installed here yet. Run Pi: Set Up Chat first.");
+    const tools = await this.runtime.resolveNode(false, this.lifetime.signal);
+    if (!tools) throw new PiError("Node.js is missing. Run Pi: Restart Host to set it up.");
+    return tools.node;
   }
 
   /** Updates this window's registration and connection together, even if shutdown races the save. */
@@ -564,6 +608,7 @@ class PiExtension {
     const running = connection && [
       `Folder: ${connection.workspace.cwd}`,
       `Workspace storage: ${connection.workspace.directory}`,
+      `Profile in use: ${connection.profile.directory}`,
       `Node.js executable: ${connection.node}`,
       `Listener: ${LOOPBACK}:${connection.host.port}`,
       `Chat host: ${connection.name} at ${connection.endpoint.address} (${connection.endpoint.method}), in this window only.`,
@@ -574,7 +619,7 @@ class PiExtension {
       `Workspace: ${identity}`,
       `Runtime: ${this.runtime.label}, ${installed ? "installed" : "not installed"}. Storage: ${this.runtime.storage}`,
       ...(await this.runtime.installedPackages()).map((line) => `Installed: ${line}`),
-      `Pi profile: ${customProfile() ?? `managed (${this.runtime.managedProfile}; sign-ins in VS Code's secret storage)`}`,
+      `Pi profile: ${customProfile() ?? "managed, synced with the desktop"}`,
       ...(running ?? ["Pi isn't running in this window."]),
       this.saved.agentsAddress
         ? `Last address copied for Agents: ${this.saved.agentsAddress}. Verify the entry in the Agents window.`

@@ -20,6 +20,7 @@ const argv = path.join(desktop, ".vscode", "argv.json");
 const ARGV = '// VS Code reads this when it starts.\n{\n\t"enable-crash-reporter": true\n}\n';
 /** Where an earlier setup found Pi's folder next to User Settings. */
 const DESKTOP_FOLDER = `vscode-userdata://${path.join(desktop, "User", ".pi-vscode-agent")}`;
+const MANAGED = path.join(desktop, "User", ".pi-vscode-agent", "profile");
 
 const fake = fakeVscode(desktop);
 const { vscode, state, status, tabs, run } = fake;
@@ -27,9 +28,6 @@ const extension = requireWithVscode(vscode, "#/extension");
 
 mock.method(runtime.Runtime.prototype, "resolveNode", async () => ({ node: process.execPath }));
 mock.method(runtime.Runtime.prototype, "installed", async () => true);
-mock.method(runtime.Runtime.prototype, "loginProviders", async () => [
-  { id: "fixture-both", name: "Fixture Both", oauth: true, apiKey: true },
-]);
 mock.method(ahp, "probe", async () => ({ modelCount: 1 }));
 /** Hosts the extension started; the real one is covered by the runtime tests. */
 const hosts = [];
@@ -97,6 +95,12 @@ async function until(condition) {
   assert.fail("timed out");
 }
 const modals = () => state.messages.filter(({ options }) => options?.modal).map(({ text }) => text);
+const contents = (file) => fs.readFile(file, "utf8").catch(() => undefined);
+async function write(directory, file, data) {
+  const target = path.join(directory, file);
+  await fs.mkdir(path.dirname(target), { recursive: true });
+  await fs.writeFile(target, data);
+}
 
 beforeEach(async () => {
   fake.reset();
@@ -213,9 +217,7 @@ test("once VS Code finalizes the API, Pi uses it without argv.json", async () =>
 test("Set Up Chat starts the workspace's host and adds it to this window's Chat only", async (t) => {
   const project = await folder("project");
   vscode.workspace.workspaceFolders = [project];
-  const profile = path.join(desktop, "User", ".pi-vscode-agent", "profile");
-  await fs.mkdir(profile, { recursive: true });
-  await fs.writeFile(path.join(profile, "settings.json"), '{"defaultModel":"desktop"}');
+  await write(MANAGED, "settings.json", '{"defaultModel":"desktop"}');
   const window = context();
   extension.activate(window);
   await run("setUp");
@@ -224,7 +226,8 @@ test("Set Up Chat starts the workspace's host and adds it to this window's Chat 
   const [{ workspace, options }] = hosts;
   assert.equal(workspace.identity, project.uri.toString());
   assert.equal(workspace.cwd, project.uri.fsPath);
-  assert.equal(typeof options.profile.read, "function", "the managed profile's sign-ins come from VS Code");
+  assert.equal(options.profile, path.join(root, "global", "profile"));
+  assert.equal(options.node, process.execPath);
   assert.equal(options.remote, false);
   assert.equal(options.port, undefined);
   assert.deepEqual(state.registered, [{ name: "project", address: "127.0.0.1:31415", connectionToken: TOKEN }]);
@@ -261,56 +264,111 @@ test("Set Up Chat starts the workspace's host and adds it to this window's Chat 
   assert.equal(state.executed.filter((id) => id === "workbench.action.openApplicationSettingsJson").length, 1);
 });
 
-test("Restart Host refreshes the desktop profile tree on SSH without touching host-local state", async () => {
+test("Restart Host syncs the managed profile both ways on SSH, keeping host-local state on the host", async () => {
   vscode.env.remoteName = "ssh-remote";
   vscode.env.asExternalUri = async () => Uri.parse("http://localhost:32416/");
   vscode.workspace.workspaceFolders = [await folder("ssh-profile")];
-  const source = path.join(desktop, "User", ".pi-vscode-agent", "profile");
-  const destination = path.join(root, "ssh-profile-host", "profile");
-  async function write(dir, file, data) {
-    const target = path.join(dir, file);
-    await fs.mkdir(path.dirname(target), { recursive: true });
-    await fs.writeFile(target, data);
-  }
+  const copy = path.join(root, "ssh-profile-host", "profile");
   const binary = Buffer.from([0, 255, 42]);
-  await write(source, "skills/scout/SKILL.md", "Use the asset.");
-  await write(source, "skills/scout/assets/input.bin", binary);
-  await write(source, "extensions/example.ts", "export default () => {};");
-  await write(source, "agents/scout.md", "Scout the codebase.");
-  await write(source, "auth.json", "private");
-  await write(source, "mcp-auth.json", "private");
-  await write(source, "sessions/session.jsonl", "private");
-  await write(source, "extensions/deps/node_modules/example/index.js", "desktop dependency");
-  await write(destination, "settings.json", '{"old":true}');
-  await write(destination, "npm/node_modules/example/index.js", "host dependency");
-  await write(destination, "extensions/host-only.ts", "host file");
+  await write(MANAGED, "skills/scout/SKILL.md", "Use the asset.");
+  await write(MANAGED, "skills/scout/assets/input.bin", binary);
+  await write(MANAGED, "extensions/example.ts", "export default () => {};");
+  await write(MANAGED, "agents/scout.md", "Scout the codebase.");
+  await write(MANAGED, "auth.json", '{"example":{"type":"api_key","key":"desktop"}}');
+  await write(MANAGED, "sessions/session.jsonl", "desktop history");
+  await write(MANAGED, "extensions/deps/node_modules/example/index.js", "desktop dependency");
+  await write(copy, "settings.json", '{"defaultModel":"host"}');
+  await write(copy, "extensions/host.ts", "host extension");
+  await write(copy, "npm/node_modules/example/index.js", "host dependency");
 
   extension.activate(context({ machine: "ssh-profile-host" }));
   await run("setUp");
   assert.deepEqual(state.errors, []);
   assert.equal(hosts.length, 1);
-  assert.deepEqual(await fs.readFile(path.join(destination, "skills/scout/assets/input.bin")), binary);
-  assert.equal(await fs.readFile(path.join(destination, "extensions/example.ts"), "utf8"), "export default () => {};");
-  assert.equal(await fs.readFile(path.join(destination, "agents/scout.md"), "utf8"), "Scout the codebase.");
-  for (const missing of ["auth.json", "mcp-auth.json", "sessions", "extensions/deps/node_modules", "settings.json"])
-    await assert.rejects(fs.stat(path.join(destination, missing)), { code: "ENOENT" });
+  assert.deepEqual(await fs.readFile(path.join(copy, "skills/scout/assets/input.bin")), binary);
+  assert.equal(await contents(path.join(copy, "extensions/example.ts")), "export default () => {};");
+  assert.equal(await contents(path.join(copy, "auth.json")), '{"example":{"type":"api_key","key":"desktop"}}');
+  for (const missing of ["sessions", "extensions/deps/node_modules"])
+    await assert.rejects(fs.stat(path.join(copy, missing)), { code: "ENOENT" });
+  assert.equal(await contents(path.join(MANAGED, "settings.json")), '{"defaultModel":"host"}');
+  assert.equal(await contents(path.join(MANAGED, "extensions/host.ts")), "host extension");
+  await assert.rejects(fs.stat(path.join(MANAGED, "npm")), { code: "ENOENT" });
 
-  await fs.rm(path.join(source, "skills/scout"), { recursive: true });
-  await fs.rm(path.join(source, "extensions/example.ts"));
-  await write(source, "AGENTS.md", "Global instructions.");
-  await write(source, "agents/scout.md", "Scout and report.");
+  await fs.rm(path.join(MANAGED, "skills/scout"), { recursive: true });
+  await write(MANAGED, "AGENTS.md", "Global instructions.");
+  await write(copy, "agents/scout.md", "Scout and report.");
   await run("restartHost");
   assert.deepEqual(state.errors, []);
   assert.equal(hosts.length, 2);
-  assert.equal(await fs.readFile(path.join(destination, "AGENTS.md"), "utf8"), "Global instructions.");
-  assert.equal(await fs.readFile(path.join(destination, "agents/scout.md"), "utf8"), "Scout and report.");
-  await assert.rejects(fs.stat(path.join(destination, "skills/scout")), { code: "ENOENT" });
-  await assert.rejects(fs.stat(path.join(destination, "extensions/example.ts")), { code: "ENOENT" });
-  assert.equal(await fs.readFile(path.join(destination, "extensions/host-only.ts"), "utf8"), "host file");
-  assert.equal(
-    await fs.readFile(path.join(destination, "npm/node_modules/example/index.js"), "utf8"),
-    "host dependency",
+  assert.equal(await contents(path.join(copy, "AGENTS.md")), "Global instructions.");
+  await assert.rejects(fs.stat(path.join(copy, "skills/scout")), { code: "ENOENT" });
+  assert.equal(await contents(path.join(MANAGED, "agents/scout.md")), "Scout and report.");
+  assert.equal(await contents(path.join(copy, "npm/node_modules/example/index.js")), "host dependency");
+});
+
+test("while Pi runs, changes on either side of the managed profile reach the other", async () => {
+  vscode.workspace.workspaceFolders = [await folder("live-sync")];
+  extension.activate(context({ machine: "live-sync" }));
+  await run("setUp");
+  const copy = path.join(root, "live-sync", "profile");
+  const watching = (base) => state.watchers.find(({ pattern }) => pattern.baseUri.fsPath === base);
+  const files = watching(copy);
+  assert.doesNotMatch(
+    files.pattern.pattern,
+    /\*\*|\//,
+    "the host's top level is watched without the packages under it",
   );
+  assert.match(files.pattern.pattern, /\bauth\.json\b/);
+  assert.equal(watching(path.join(copy, "skills")).pattern.pattern, "**");
+  assert.equal(watching(MANAGED).pattern.pattern, "**");
+  assert.equal(watching(path.join(copy, "npm")), undefined);
+
+  await write(copy, "auth.json", '{"example":{"type":"oauth","refresh":"rotated"}}');
+  files.onDidChange.emit(Uri.file(path.join(copy, "auth.json")));
+  await until(async () => (await contents(path.join(MANAGED, "auth.json")))?.includes("rotated"));
+
+  await write(MANAGED, "AGENTS.md", "Desktop instructions.");
+  state.windowState.emit({ focused: true });
+  await until(async () => (await contents(path.join(copy, "AGENTS.md"))) === "Desktop instructions.");
+  assert.deepEqual(state.errors, []);
+
+  await extension.deactivate();
+  assert(state.watchers.every(({ disposed }) => disposed));
+});
+
+test("sign-ins version 1 kept in VS Code's secret storage move into the managed profile once", async () => {
+  vscode.workspace.workspaceFolders = [await folder("legacy-sign-ins")];
+  const window = context({ machine: "legacy-sign-ins" });
+  const legacy = { old: { type: "api_key", key: "from-secret-storage" }, both: { type: "api_key", key: "older" } };
+  window.stores.set("secret:pi.credentials", JSON.stringify({ revision: "r", auth: legacy }));
+  await write(path.dirname(MANAGED), "credentials.revision", "r");
+  await write(MANAGED, "auth.json", JSON.stringify({ both: { type: "api_key", key: "newer" } }));
+  extension.activate(window);
+  await run("setUp");
+
+  const auth = { old: legacy.old, both: { type: "api_key", key: "newer" } };
+  assert.deepEqual(JSON.parse(await contents(path.join(MANAGED, "auth.json"))), auth);
+  assert.deepEqual(JSON.parse(await contents(path.join(root, "legacy-sign-ins", "profile", "auth.json"))), auth);
+  assert.equal(window.stores.get("secret:pi.credentials"), undefined);
+  assert.equal(await contents(path.join(path.dirname(MANAGED), "credentials.revision")), undefined);
+  assert.deepEqual(state.errors, []);
+});
+
+test("without file events, a sign-in refreshed on either side still reaches the other within a minute", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  vscode.workspace.workspaceFolders = [await folder("auth-check")];
+  extension.activate(context({ machine: "auth-check" }));
+  await run("setUp");
+  const copy = path.join(root, "auth-check", "profile");
+
+  await write(MANAGED, "auth.json", '{"example":{"type":"oauth","refresh":"from another host"}}');
+  t.mock.timers.tick(60_000);
+  await until(async () => (await contents(path.join(copy, "auth.json")))?.includes("from another host"));
+
+  await write(copy, "auth.json", '{"example":{"type":"oauth","refresh":"refreshed here"}}');
+  t.mock.timers.tick(60_000);
+  await until(async () => (await contents(path.join(MANAGED, "auth.json")))?.includes("refreshed here"));
+  assert.deepEqual(state.errors, []);
 });
 
 async function openProfile() {
@@ -326,53 +384,45 @@ async function dashboardAction(panel, action) {
   await until(() => panel.messages.length > before && !panel.messages.at(-1).busy);
 }
 
-test("Edit Profile focuses inline configuration with import inside it and no file shortcuts", async () => {
+test("Edit Profile focuses inline configuration with one way to open the profile", async () => {
   vscode.workspace.workspaceFolders = [await folder("profile-ui")];
   extension.activate(context());
   const panel = await openProfile();
   const [, profile] = panel.webview.html.match(/<section aria-labelledby="profile-heading">([\s\S]*?)<\/section>/);
-  const [signIns, edit] = profile.split('<div id="profile-editor"');
-  assert.match(signIns, /<h2 id="profile-heading" tabindex="-1">Profile<\/h2>/);
+  const [terminal, edit] = profile.split('<div id="profile-editor"');
+  assert.match(terminal, /<h2 id="profile-heading" tabindex="-1">Profile<\/h2>/);
   assert.deepEqual(
-    Array.from(signIns.matchAll(/data-action="([^"]+)"/g), ([, action]) => action),
-    ["signIn", "signOut"],
+    Array.from(terminal.matchAll(/data-action="([^"]+)"/g), ([, action]) => action),
+    ["openTerminal"],
   );
   assert.deepEqual(
     Array.from(edit.matchAll(/data-action="([^"]+)"/g), ([, action]) => action),
-    ["chooseProfileFolder", "revealManagedProfile", "importProfile", "openHostProfile"],
+    ["chooseProfileFolder", "openProfileFolder"],
   );
   assert.doesNotMatch(profile, /<dialog\b|settings\.json|models\.json/);
   assert.match(edit, /<input id="profile-directory"/);
-  assert.match(edit, /<h3>Managed profile<\/h3>/);
-  assert.match(edit, /<h3>Host profile<\/h3>/);
+  assert.match(edit, /<h3>Profile folder<\/h3>/);
   assert.equal(await openProfile(), panel);
   assert.equal(panel.messages.at(-1).profileFocus, 2);
   assert.deepEqual(state.errors, []);
 });
 
-test("profile actions distinguish the original on the desktop from the copy on SSH", async (t) => {
+test("Open Profile Folder brings this host's copy of the managed profile up to date, then opens it", async (t) => {
   vscode.env.remoteName = "ssh-remote";
   const execute = t.mock.method(vscode.commands, "executeCommand");
   const window = context({ machine: "ssh" });
-  const copy = Uri.joinPath(window.globalStorageUri, "profile");
-  await fs.mkdir(copy.fsPath, { recursive: true });
+  await write(MANAGED, "AGENTS.md", "Desktop instructions.");
   extension.activate(window);
-  const panel = await openProfile();
 
-  await dashboardAction(panel, "revealManagedProfile");
-  await dashboardAction(panel, "openHostProfile");
+  await dashboardAction(await openProfile(), "openProfileFolder");
 
-  const source = Uri.joinPath(Uri.parse(DESKTOP_FOLDER), "profile");
-  assert.deepEqual(execute.mock.calls.find(({ arguments: [id] }) => id === "revealFileInOS")?.arguments, [
-    "revealFileInOS",
-    source,
-  ]);
+  const copy = Uri.joinPath(window.globalStorageUri, "profile");
+  assert.equal(await contents(path.join(copy.fsPath, "AGENTS.md")), "Desktop instructions.");
   assert.deepEqual(execute.mock.calls.find(({ arguments: [id] }) => id === "vscode.openFolder")?.arguments, [
     "vscode.openFolder",
     copy,
     { forceNewWindow: true },
   ]);
-  assert((await fs.stat(source.fsPath)).isDirectory());
   assert.deepEqual(state.errors, []);
 });
 
@@ -399,24 +449,6 @@ test("choosing a profile directory on WSL fills the field without saving until a
   assert(!state.workspaceSettings.has("piAgent.profileDirectory"));
 });
 
-test("import copies host settings to the managed profile without changing the configured profile", async (t) => {
-  vscode.env.remoteName = "ssh-remote";
-  const source = (await folder("ssh-import")).uri;
-  await fs.writeFile(path.join(source.fsPath, "settings.json"), '{"defaultModel":"from-host"}');
-  state.settings.set("piAgent.profileDirectory", source.fsPath);
-  const pick = t.mock.method(vscode.window, "showOpenDialog", async () => [source]);
-  extension.activate(context());
-  const panel = await openProfile();
-
-  await dashboardAction(panel, "importProfile");
-  assert.equal(pick.mock.calls[0].arguments[0].defaultUri.toString(), source.toString());
-  const settings = Uri.joinPath(Uri.parse(DESKTOP_FOLDER), "profile", "settings.json");
-  assert.equal(await fs.readFile(settings.fsPath, "utf8"), '{"defaultModel":"from-host"}');
-  assert.equal(state.settings.get("piAgent.profileDirectory"), source.fsPath);
-  assert.match(state.messages.at(-1).text, /into the managed profile/);
-  assert.deepEqual(state.errors, []);
-});
-
 test("a WSL profile picker doesn't accept a folder on the desktop", async (t) => {
   vscode.env.remoteName = "wsl";
   t.mock.method(vscode.window, "showOpenDialog", async () => [Uri.parse("vscode-local:///desktop/profile")]);
@@ -431,38 +463,7 @@ test("a WSL profile picker doesn't accept a folder on the desktop", async (t) =>
   assert(!state.settings.has("piAgent.profileDirectory"));
 });
 
-test("import refuses the managed host copy before asking to replace sign-ins", async (t) => {
-  vscode.env.remoteName = "ssh-remote";
-  const window = context({ machine: "self-import" });
-  const source = Uri.joinPath(window.globalStorageUri, "profile");
-  await fs.mkdir(source.fsPath, { recursive: true });
-  t.mock.method(vscode.window, "showOpenDialog", async () => [source]);
-  extension.activate(window);
-
-  await dashboardAction(await openProfile(), "importProfile");
-
-  assert.match(state.errors.at(-1), /not the managed profile or its host copy/);
-  assert(!state.messages.some(({ options }) => options?.modal));
-});
-
-test("sign out from a custom profile uses Pi's logout command on this host", async (t) => {
-  vscode.env.remoteName = "ssh-remote";
-  const custom = (await folder("custom-logout")).uri.fsPath;
-  await fs.writeFile(path.join(custom, "auth.json"), '{"example":{"type":"api_key","key":"fixture"}}');
-  state.settings.set("piAgent.profileDirectory", custom);
-  const logout = t.mock.method(runtime.Runtime.prototype, "logout", async () => {});
-  state.pick = async (providers) => providers[0];
-  extension.activate(context());
-  const panel = await openProfile();
-
-  await dashboardAction(panel, "signOut");
-
-  assert.deepEqual(logout.mock.calls[0].arguments.slice(0, 3), [process.execPath, custom, "example"]);
-  assert.match(state.messages.at(-1).text, /Pi signed out of example/);
-  assert.deepEqual(state.errors, []);
-});
-
-test("startup without models points to Sign In in the status bar without a toast", async () => {
+test("startup without models points to the Pi terminal in the status bar without a toast", async () => {
   vscode.workspace.workspaceFolders = [await folder("no-models")];
   state.modelCount = 0;
   const window = context({ workspace: "no-models" });
@@ -520,7 +521,7 @@ test("the status item opens one dashboard, with live status and the existing com
 
   state.modelCount = 0;
   panel.receive({ type: "action", action: "setUp" });
-  await until(() => latest().primary?.action === "signIn" && !latest().busy);
+  await until(() => latest().primary?.action === "openTerminal" && !latest().busy);
   assert.equal(latest().label, "Sign-in needed");
   assert(panel.messages.some(({ label }) => label === "Starting"));
   assert(latest().actions.includes("deleteSession"));
@@ -559,21 +560,21 @@ test("inline settings keep the running profile separate from a pending change", 
   assert.equal(latest().feedback.scope, "profile");
   assert.match(latest().feedback.text, /absolute path/);
   assert(!state.settings.has("piAgent.profileDirectory"));
-  const custom = path.join(root, "custom-pi-profile");
+  const custom = (await folder("custom-pi-profile")).uri.fsPath;
   panel.receive({ type: "profile", value: ` ${custom} ` });
   await until(() => latest().profile === custom && !latest().busy);
   assert.equal(state.settings.get("piAgent.profileDirectory"), custom);
   assert(latest().profilePending);
-  assert(latest().actions.includes("signOut"));
-  assert.equal(latest().hostProfile, undefined, "the running host still uses the managed copy");
+  assert(latest().actions.includes("openTerminal"));
+  assert.deepEqual(
+    latest().details.find(([key]) => key === "Profile in use"),
+    ["Profile in use", "Managed profile"],
+    "the running host still uses the managed copy",
+  );
   assert.deepEqual(state.messages, [], "restart guidance stays in the dashboard");
-  await dashboardAction(panel, "openHostProfile");
+  await dashboardAction(panel, "openProfileFolder");
   const open = execute.mock.calls.find(({ arguments: [id] }) => id === "vscode.openFolder");
-  assert.deepEqual(open?.arguments, [
-    "vscode.openFolder",
-    Uri.file(path.join(root, "global", "profile")),
-    { forceNewWindow: true },
-  ]);
+  assert.deepEqual(open?.arguments, ["vscode.openFolder", Uri.file(custom), { forceNewWindow: true }]);
   panel.receive({ type: "profile", value: "" });
   await until(() => latest().profile === "" && !latest().busy);
   assert.equal(latest().profilePending, false);
@@ -833,33 +834,39 @@ test("Disconnect stops Pi and forgets its token, but keeps the workspace's chats
   assert.equal(state.contexts.get("piAgent.enabled"), false);
 });
 
-test("Sign In puts a provider's credentials in VS Code's secret storage, not on the host", async () => {
-  vscode.workspace.workspaceFolders = [await folder("project")];
-  const window = context();
-  extension.activate(window);
-  await run("setUp");
-  state.pick = async (items, options) =>
-    items.find((item) => (options.title === "Sign in to Pi" ? item.provider?.id === "fixture-both" : item.apiKey));
-  await run("signIn");
-  const [login] = state.terminals;
-  assert.deepEqual(login.shellArgs.slice(1), ["auth", "login", "fixture-both", "--api-key"]);
-  const directory = login.env.PI_CODING_AGENT_DIR;
-  assert(directory.startsWith(path.join(root, "global", "login-")));
-  const credential = { type: "api_key", key: "signed-in" };
-  await fs.writeFile(path.join(directory, "auth.json"), JSON.stringify({ "fixture-both": credential }));
-  for (const listener of state.closeTerminal) listener(login.terminal);
-  await until(async () => (await fs.stat(directory).catch(() => undefined)) === undefined);
-  assert.deepEqual(JSON.parse(window.stores.get("secret:pi.credentials")).auth, { "fixture-both": credential });
-  await assert.rejects(fs.stat(directory), { code: "ENOENT" });
-  assert.deepEqual(JSON.parse(await hosts[0].options.profile.read(AbortSignal.timeout(1000))), {
-    "fixture-both": credential,
-  });
+test("Pi's terminal uses Chat's profile and chats, and its new sign-ins reach the desktop and Chat", async () => {
+  const project = await folder("project");
+  vscode.workspace.workspaceFolders = [project];
+  extension.activate(context({ machine: "terminal" }));
+  const copy = path.join(root, "terminal", "profile");
+  await write(MANAGED, "settings.json", '{"defaultModel":"desktop"}');
 
-  state.pick = async () => undefined;
-  await run("signIn");
-  assert.equal(state.terminals.length, 1);
-  const logins = (await fs.readdir(path.join(root, "global"))).filter((name) => name.startsWith("login-"));
-  assert.deepEqual(logins, [], "a cancelled sign-in leaves no copy of the profile behind");
+  await run("openTerminal");
+  assert.deepEqual(hosts, [], "the terminal doesn't need Chat running");
+  const [pi] = state.terminals;
+  assert.equal(pi.cwd, project.uri.fsPath);
+  assert.equal(pi.shellPath, process.execPath);
+  assert.equal(pi.shellArgs.length, 1);
+  assert.match(pi.shellArgs[0], /runtime-[a-f0-9]{16}[\\/]node_modules[\\/]@earendil-works[\\/]pi-coding-agent[\\/]/);
+  const [, searchPath] = Object.entries(pi.env).find(([key]) => key.toUpperCase() === "PATH");
+  assert.equal(searchPath.split(path.delimiter)[0], path.dirname(process.execPath));
+  assert.equal(pi.env.PI_CODING_AGENT_DIR, copy);
+  assert.equal(await contents(path.join(copy, "settings.json")), '{"defaultModel":"desktop"}');
+  await run("setUp");
+  assert.equal(pi.env.PI_CODING_AGENT_SESSION_DIR, hosts[0].workspace.sessions);
+
+  const restartNotices = () => state.messages.filter(({ text }) => /Restart Host so Chat loads them/.test(text));
+  for (const listener of state.closeTerminal) listener(pi.terminal);
+  await run("openTerminal");
+  assert.deepEqual(restartNotices(), [], "a terminal that changed no sign-ins doesn't ask for a restart");
+
+  const login = state.terminals[1];
+  await write(copy, "auth.json", '{"example":{"type":"api_key","key":"signed-in"}}');
+  for (const listener of state.closeTerminal) listener(login.terminal);
+  await until(async () => (await contents(path.join(MANAGED, "auth.json")))?.includes("signed-in"));
+  await until(() => restartNotices().length === 1);
+  assert.deepEqual(restartNotices()[0].actions, ["Restart Host"]);
+  assert.deepEqual(state.errors, []);
 });
 
 test("switching forwarding changes the address Chat uses, without restarting Pi", async () => {

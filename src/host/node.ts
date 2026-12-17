@@ -78,13 +78,17 @@ export async function findSystemNode(
   }
 }
 
-export function runtimeEnv(node: string): NodeJS.ProcessEnv {
-  const env = { ...process.env, NODE_OPTIONS: undefined, NODE_PATH: undefined } as NodeJS.ProcessEnv;
+/** PATH with `node`'s folder first, so what Pi runs finds the same Node.js and npm. */
+export function nodeOnPath(node: string) {
   const key =
-    Object.keys(env).find((key) => (process.platform === "win32" ? key.toLowerCase() === "path" : key === "PATH")) ??
-    "PATH";
-  env[key] = [dirname(node), env[key]].filter(Boolean).join(delimiter);
-  return env;
+    Object.keys(process.env).find((key) =>
+      process.platform === "win32" ? key.toLowerCase() === "path" : key === "PATH",
+    ) ?? "PATH";
+  return { [key]: [dirname(node), process.env[key]].filter(Boolean).join(delimiter) };
+}
+
+export function runtimeEnv(node: string): NodeJS.ProcessEnv {
+  return { ...process.env, NODE_OPTIONS: undefined, NODE_PATH: undefined, ...nodeOnPath(node) };
 }
 
 export interface Exit {

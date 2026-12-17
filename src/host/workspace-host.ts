@@ -2,7 +2,6 @@ import { randomBytes } from "node:crypto";
 import { readdir, realpath, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { isRecord, PiError, PortInUse, sha256, validPort, validToken } from "#/common";
-import { type CredentialSource } from "#/host/credentials/source";
 import { ifExists, readJson, writeFileAtomic } from "#/host/files";
 import { holdLock, isLocked, withLock } from "#/host/locks";
 import { startHost } from "#/host/process";
@@ -12,11 +11,11 @@ const BUSY = "Pi is still stopping in this workspace. Try again in a moment.";
 const workspaces = (runtime: Runtime) => join(runtime.storage, "workspaces");
 const directoryOf = (runtime: Runtime, identity: string) => join(workspaces(runtime), sha256(identity));
 
-export interface StartOptions {
+interface StartOptions {
   node: string;
   preload: string;
-  /** A Pi profile directory on this machine, or the credentials of the managed profile. */
-  profile: string | CredentialSource;
+  /** The Pi profile directory on this machine. */
+  profile: string;
   /** A port the person chose. Otherwise Pi reuses its last port if it's still free. */
   port?: number;
   remote?: boolean;
@@ -39,6 +38,8 @@ export class WorkspaceHost {
 
   readonly directory: string;
   readonly history: string;
+  /** Where Pi keeps the workspace's chats, for Chat and a Pi terminal alike. */
+  readonly sessions: string;
 
   private constructor(
     readonly runtime: Runtime,
@@ -48,6 +49,7 @@ export class WorkspaceHost {
   ) {
     this.directory = directoryOf(runtime, identity);
     this.history = join(this.directory, "history");
+    this.sessions = join(this.history, "sessions");
   }
 
   /**
@@ -73,7 +75,6 @@ export class WorkspaceHost {
       };
       const stopped = () => fail(new PiError("Pi stopped. Run Pi: Restart Host."));
       void host.exit.then(stopped);
-      void host.broker?.closed.then(stopped);
       lock.lost.addEventListener("abort", () => fail(lock.lost.reason as PiError), { once: true });
       return { port: host.port, token: host.token, health: host.health, stop };
     } catch (error) {
@@ -90,20 +91,15 @@ export class WorkspaceHost {
     const saved = await readJson(connection);
     const token = isRecord(saved) && validToken(saved.token) ? saved.token : randomBytes(32).toString("base64url");
     const previous = isRecord(saved) && validPort(saved.port) ? saved.port : 0;
-    const [profileDirectory, credentials] =
-      typeof options.profile === "string"
-        ? [options.profile, undefined]
-        : [this.runtime.managedProfile, options.profile];
     const launch = (port: number) =>
       startHost({
         node: options.node,
         cli: this.runtime.hostCli,
         preload: options.preload,
         cwd: this.cwd,
-        stateDir: join(this.directory, "ahp"),
+        stateDirectory: join(this.directory, "ahp"),
         history: this.history,
-        profileDirectory,
-        credentials,
+        profileDirectory: options.profile,
         port,
         token,
         remote: options.remote,

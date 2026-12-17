@@ -41,12 +41,12 @@ function renderProfile(focus) {
   const custom = Boolean(state.profile);
   profileEditor.hidden = !state.canEditProfile;
   setNotice("profile-mode", custom ? "Custom profile" : "Managed profile");
-  byId("profile-credentials").textContent = custom
-    ? "Sign-ins belong to the custom profile on this host."
-    : "Managed sign-ins are shared across workspaces.";
-  byId("host-profile-hint").textContent = state.hostProfile
-    ? "Open the custom profile Pi uses on this host in a new VS Code window."
-    : "Open the copy on this host in a new VS Code window. Changes here don't sync back to your desktop.";
+  byId("profile-terminal").textContent = custom
+    ? "Run Pi with the custom profile and this workspace's chats. Use /login and /logout to manage sign-ins."
+    : "Run Pi with the managed profile and this workspace's chats. Sign-ins from /login reach every host.";
+  byId("profile-folder-hint").textContent = custom
+    ? "Open the custom profile in a new VS Code window."
+    : "Open this host's copy of the managed profile in a new VS Code window. Changes sync with every host.";
   byId("profile-pending").hidden = !state.profilePending;
   if (focus && state.canEditProfile) profileHeading.focus();
 }

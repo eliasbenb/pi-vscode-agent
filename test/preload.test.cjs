@@ -8,7 +8,7 @@ const { promisify } = require("node:util");
 const runNode = promisify(execFile);
 const preload = path.resolve(__dirname, "../dist/test/host/preload.mjs");
 
-test("the inherited host preload leaves the credential broker owned by the host", async (t) => {
+test("workers and forked processes that inherit the host preload don't start another host", async (t) => {
   const cwd = await mkdtemp(path.join(os.tmpdir(), "pi-preload-"));
   t.after(() => rm(cwd, { recursive: true, force: true }));
   const entry = path.join(cwd, "host-and-worker.mjs");
@@ -18,13 +18,13 @@ test("the inherited host preload leaves the credential broker owned by the host"
 import assert from "node:assert/strict";
 import { fork } from "node:child_process";
 import { once } from "node:events";
-import { readFileSync } from "node:fs";
 import { isMainThread, parentPort, Worker } from "node:worker_threads";
 
 if (process.argv[2] === "forked") {
-  process.send("forked");
+  process.send(process.env.PI_VSCODE_HOST_PID);
 } else if (isMainThread) {
-  const endpoint = readFileSync("broker.json");
+  const host = process.env.PI_VSCODE_HOST_PID;
+  assert.equal(host, String(process.pid));
   const worker = new Worker(new URL(import.meta.url));
   let reply;
   worker.on("message", (message) => {
@@ -34,12 +34,10 @@ if (process.argv[2] === "forked") {
   const [code] = await once(worker, "exit");
   assert.equal(code, 0);
   assert.equal(reply, "tool result");
-  assert(endpoint.equals(readFileSync("broker.json")), "Worker replaced the host's credential broker endpoint");
   const child = fork(new URL(import.meta.url), ["forked"]);
   const [[message], [childCode]] = await Promise.all([once(child, "message"), once(child, "exit")]);
-  assert.equal(message, "forked");
+  assert.equal(message, host);
   assert.equal(childCode, 0);
-  assert(endpoint.equals(readFileSync("broker.json")), "Fork replaced the host's credential broker endpoint");
   process.exit(0);
 } else {
   parentPort.once("message", (message) => parentPort.postMessage(message));
@@ -52,8 +50,6 @@ if (process.argv[2] === "forked") {
     env: {
       ...process.env,
       NODE_OPTIONS: undefined,
-      PI_AHP_DIR: cwd,
-      PI_VSCODE_CREDENTIALS: "1",
       PI_VSCODE_HOST_PID: undefined,
     },
     timeout: 5000,

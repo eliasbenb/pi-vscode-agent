@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 
 export const LOOPBACK = "127.0.0.1";
+/** Set in a Pi host, so the processes it starts don't start another. */
+export const HOST_PROCESS_ENV = "PI_VSCODE_HOST_PID";
 
 /** An error whose message is written for the person using Pi. */
 export class PiError extends Error {}

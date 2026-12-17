@@ -158,13 +158,3 @@ test("the host refuses to start without this workspace's history", async (t) => 
   await assert.rejects(run("", "list"), /PI_VSCODE_HISTORY must name this workspace's Pi history/);
   await assert.rejects(run("relative/history", "list"), /PI_VSCODE_HISTORY/);
 });
-
-test("a managed host refuses to start if pi-ahp bypasses the extension's credentials", async (t) => {
-  const { root, runWith, folderWorkspace } = await fixture(t);
-  const ahp = path.join(root, "ahp");
-  await mkdir(ahp);
-  await assert.rejects(
-    runWith({ PI_VSCODE_CREDENTIALS: "1", PI_AHP_DIR: ahp }, folderWorkspace, "list"),
-    /didn't use the extension's Pi credentials/,
-  );
-});

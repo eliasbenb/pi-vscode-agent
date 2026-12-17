@@ -3,7 +3,7 @@ import { registerHooks } from "node:module";
 import { isAbsolute, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { isMainThread } from "node:worker_threads";
-import { HOST_PROCESS_ENV, SDK_AUTH_INSTALLED, startCredentialBroker, usesManagedCredentials } from "#/host/bootstrap";
+import { HOST_PROCESS_ENV } from "#/common";
 import { remoteTransport, type Transport } from "#/host/remote-uris";
 
 export { chatUsage } from "#/host/usage";
@@ -38,8 +38,6 @@ export function workspaceSessions(
 export async function wrapHost<T extends PiHost>(create: (options: HostOptions) => Promise<T>, options: HostOptions) {
   // If a pi-ahp update moves the code these hooks replace, refuse to start rather than use the shared history.
   if (!workspaceStorage.has(options.sessionStorage)) throw new Error("pi-ahp didn't use this workspace's Pi history");
-  if (usesManagedCredentials() && !Reflect.get(globalThis, SDK_AUTH_INSTALLED))
-    throw new Error("pi-ahp didn't use the extension's Pi credentials");
   const result = await create(options);
   if (remote) {
     const accept = result.host.accept.bind(result.host);
@@ -48,7 +46,7 @@ export async function wrapHost<T extends PiHost>(create: (options: HostOptions) 
   return result;
 }
 
-async function initializeHost() {
+function initializeHost() {
   const cli = pathToFileURL(realpathSync(process.argv[1]!));
   const host = new URL("../host/pi-host.js", cli).href;
   const serve = new URL("../host/serve.js", cli).href;
@@ -58,7 +56,6 @@ async function initializeHost() {
   const outputConsumers = new Set(["event-mapper.js", "history.js"].map((name) => new URL(name, output).href));
   const wire = JSON.stringify(import.meta.url);
   process.env[HOST_PROCESS_ENV] = String(process.pid);
-  if (usesManagedCredentials()) await startCredentialBroker(cli);
 
   // Swaps a few of pi-ahp's modules for wrappers, so the pinned package can stay unpatched.
   registerHooks({
@@ -100,4 +97,4 @@ export const usageOf = (message) => chatUsage(original(message), message);`;
 }
 
 // Workers and forked processes can inherit the host preload but must not start a second host.
-if (isMainThread && !process.env[HOST_PROCESS_ENV]) await initializeHost();
+if (isMainThread && !process.env[HOST_PROCESS_ENV]) initializeHost();
