@@ -140,10 +140,15 @@ export async function forgetWorkspace(runtime: Runtime, identity: string, signal
   });
 }
 
-/** Every workspace in this environment runs Pi from the same runtime, so none may be running to change it. */
+/** Whether any workspace in this environment is running Pi, which may be from another version's runtime. */
+export async function hostsRunning(runtime: Runtime) {
+  for (const key of (await ifExists(readdir(workspaces(runtime)))) ?? [])
+    if (/^[a-f0-9]{64}$/.test(key) && (await isLocked(join(workspaces(runtime), key)))) return true;
+  return false;
+}
+
+/** Every workspace in this environment runs Pi from the same runtime, so none may be running to replace it. */
 export async function assertRuntimeIdle(runtime: Runtime) {
-  for (const key of (await ifExists(readdir(workspaces(runtime)))) ?? []) {
-    if (/^[a-f0-9]{64}$/.test(key) && (await isLocked(join(workspaces(runtime), key))))
-      throw new PiError("Close or disconnect the other Pi windows before changing the shared install.");
-  }
+  if (await hostsRunning(runtime))
+    throw new PiError("Close or disconnect the other Pi windows before changing the shared install.");
 }

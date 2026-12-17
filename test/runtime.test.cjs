@@ -10,7 +10,7 @@ const WebSocket = require("ws");
 const { Runtime } = require("#/host/runtime");
 const { parseProfileDirectory } = require("#/host/profile");
 const { startHost } = require("#/host/process");
-const { WorkspaceHost, assertRuntimeIdle, forgetWorkspace } = require("#/host/workspace-host");
+const { WorkspaceHost, assertRuntimeIdle, forgetWorkspace, hostsRunning } = require("#/host/workspace-host");
 const { parsePort } = require("#/common");
 const { probe } = require("#/ahp/client");
 const { deleteSession, listSessions } = require("#/ahp/sessions");
@@ -189,6 +189,24 @@ test("a workspace runs one host at a time; a reloading window waits for the old 
     await next.stop();
   }
   await runtime.withInstallation(options.signal, () => assertRuntimeIdle(runtime));
+});
+
+test("the install is named after the shipped lockfile, and replaces earlier versions' installs", async (t) => {
+  const { options, runtime, start } = await workspaceRuntime(t);
+  assert.match(path.basename(runtime.directory), /^runtime-[a-f0-9]{16}$/);
+  assert.equal(Runtime.load(runtime.storage, template).directory, runtime.directory);
+  assert.match(runtime.label, /^pi-ahp \d+\.\d+\.\d+ \/ Pi \d+\.\d+\.\d+$/);
+  const node = runtime.managedNode?.directory;
+  const earlier = ["runtime-0.6.5-1.8.0", "runtime-0123456789abcdef.backup-1", "node-v22.0.0-linux-x64"];
+  const kept = [path.basename(runtime.directory), "profile", ...(node ? [path.basename(node)] : [])];
+  for (const name of [...earlier, ...kept]) await mkdir(path.join(runtime.storage, name), { recursive: true });
+
+  const host = await start(await WorkspaceHost.open(runtime, pathToFileURL(options.cwd).href, options.cwd));
+  assert.equal(await hostsRunning(runtime), true);
+  await host.stop();
+  assert.equal(await hostsRunning(runtime), false);
+  await runtime.removeOthers();
+  assert.deepEqual((await readdir(runtime.storage)).sort(), [...kept, "installation", "workspaces"].sort());
 });
 
 test("the host reports when it stops by itself, but not when the window stops it", async (t) => {

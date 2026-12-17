@@ -4,7 +4,7 @@ import { PiError } from "#/common";
 import { MANAGED_NODE_VERSION, ManagedNode } from "#/host/managed-node";
 import { type NodeTools } from "#/host/node";
 import { type Runtime } from "#/host/runtime";
-import { assertRuntimeIdle } from "#/host/workspace-host";
+import { assertRuntimeIdle, hostsRunning } from "#/host/workspace-host";
 
 type SetupMode = "restore" | "start" | "reinstall";
 type PackageAction = "reuse" | "install" | "reinstall";
@@ -83,12 +83,13 @@ export class RuntimeSetup {
           return await runtime.withInstallation(signal, async (signal) => {
             const tools = managed ? await node.install(signal) : node;
             if (packages === "reuse" || (packages === "install" && (await runtime.installed()))) return tools;
-            if (packages === "install") await assertRuntimeIdle(runtime);
             const beforeReplace = async () => {
               await stopHost();
               await assertRuntimeIdle(runtime);
             };
             await runtime.install(tools, signal, packages === "reinstall" ? beforeReplace : undefined);
+            // Another window may still run Pi from an earlier version's runtime until it reloads.
+            if (!(await hostsRunning(runtime))) await runtime.removeOthers();
             return tools;
           });
         } catch (error) {

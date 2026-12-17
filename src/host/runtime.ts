@@ -197,6 +197,15 @@ export class Runtime {
     if (backedUp) await rm(backup, { recursive: true, force: true }).catch(() => {});
   }
 
+  /** Removes the runtimes and Node.js copies that earlier versions of the extension installed. */
+  async removeOthers() {
+    for (const name of await readdir(this.storage)) {
+      const path = join(this.storage, name);
+      if (isInstall(name) && path !== this.directory && path !== this.managedNode?.directory)
+        await rm(path, { recursive: true, force: true });
+    }
+  }
+
   async uninstall() {
     for (const name of await readdir(this.storage))
       if (isInstall(name)) await rm(join(this.storage, name), { recursive: true, force: true });
