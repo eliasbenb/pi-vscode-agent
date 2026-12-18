@@ -68,7 +68,7 @@ class PiExtension {
   private restartPending = false;
 
   constructor(private readonly context: vscode.ExtensionContext) {
-    this.runtime = Runtime.load(context.globalStorageUri.fsPath, context.asAbsolutePath("runtime"));
+    this.runtime = new Runtime(context.globalStorageUri.fsPath, context.asAbsolutePath("runtime"));
     this.saved = readPreferences(context.workspaceState.get(PREFERENCES));
     this.dashboard = new PiDashboard(
       context.extensionUri,
@@ -156,9 +156,9 @@ class PiExtension {
   private windowState(): WindowState {
     const connection = this.connection;
     return {
+      trusted: vscode.workspace.isTrusted,
+      hasFolders: Boolean(vscode.workspace.workspaceFolders?.length),
       enabled: Boolean(this.saved.active),
-      offerSetup:
-        vscode.workspace.isTrusted && this.saved.active !== false && Boolean(vscode.workspace.workspaceFolders?.length),
       api: this.api,
       restartPending: this.restartPending,
       starting: this.connecting,

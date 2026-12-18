@@ -125,6 +125,34 @@ test("activation leaves the output channel unopened until Pi has something to lo
   assert.equal(createOutputChannel.mock.callCount(), 1);
 });
 
+test("the Pi icon stays in the status bar without a folder, and when Pi's folder goes away", async () => {
+  extension.activate(context());
+  assert.equal(status.visible, true);
+  assert.match(status.tooltip, /Open a project folder to set up Pi/);
+  await extension.deactivate();
+
+  vscode.workspace.workspaceFolders = [await folder("leaving")];
+  extension.activate(context());
+  await run("setUp");
+  vscode.workspace.workspaceFolders = [];
+  state.workspaceFolders.emit({ added: [], removed: [] });
+  await until(() => hosts[0].stopped);
+  assert.equal(status.visible, true);
+  assert.match(status.tooltip, /Open a project folder to set up Pi/);
+  assert.equal(state.panels.length, 0);
+  await vscode.commands.executeCommand(status.command);
+  assert.equal(state.panels[0].title, "Pi Dashboard");
+});
+
+test("the Pi icon shows even when the extension can't read its runtime pins", async () => {
+  vscode.workspace.workspaceFolders = [await folder("broken-install")];
+  const window = context();
+  window.asAbsolutePath = (file) => path.join(root, "missing-install", file);
+  extension.activate(window);
+  assert.equal(status.visible, true);
+  assert.equal(status.command, "piAgent.openDashboard");
+});
+
 test(
   "Pi's commands work when the Linux extension host returns no process report",
   { skip: process.platform !== "linux" },
@@ -830,7 +858,8 @@ test("Disconnect stops Pi and forgets its token, but keeps the workspace's chats
   await assert.rejects(fs.stat(path.join(workspace.directory, "connection.json")), { code: "ENOENT" });
   await fs.stat(chat);
   assert.equal(window.stores.get("leaving:pi.workspace").active, false);
-  assert.equal(status.visible, false);
+  assert.equal(status.visible, true, "the Pi icon stays so Pi can be set up again");
+  assert.match(status.tooltip, /Set up Pi in this workspace/);
   assert.equal(state.contexts.get("piAgent.enabled"), false);
 });
 

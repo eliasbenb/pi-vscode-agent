@@ -113,7 +113,7 @@ test("decline a port collision rather than connecting to the preexisting listene
 
 async function workspaceRuntime(t) {
   const options = await launch(t);
-  const runtime = Runtime.load(path.join(options.cwd, "storage"), template);
+  const runtime = new Runtime(path.join(options.cwd, "storage"), template);
   t.mock.method(runtime, "installed", async () => true);
   Object.defineProperty(runtime, "hostCli", { value: options.cli });
   const start = (workspace, extra = {}) =>
@@ -186,7 +186,7 @@ test("a workspace runs one host at a time; a reloading window waits for the old 
 test("the install is named after the shipped lockfile, and replaces earlier versions' installs", async (t) => {
   const { options, runtime, start } = await workspaceRuntime(t);
   assert.match(path.basename(runtime.directory), /^runtime-[a-f0-9]{16}$/);
-  assert.equal(Runtime.load(runtime.storage, template).directory, runtime.directory);
+  assert.equal(new Runtime(runtime.storage, template).directory, runtime.directory);
   assert.match(runtime.label, /^pi-ahp \d+\.\d+\.\d+ \/ Pi \d+\.\d+\.\d+$/);
   const node = runtime.managedNode?.directory;
   const earlier = ["runtime-0.6.5-1.8.0", "runtime-0123456789abcdef.backup-1", "node-v22.0.0-linux-x64"];
@@ -333,7 +333,7 @@ test(
   { skip: !process.env.PI_RUNTIME_SMOKE, timeout: 360000 },
   async (t) => {
     const options = await launch(t);
-    const runtime = Runtime.load(path.join(options.cwd, "storage"), template);
+    const runtime = new Runtime(path.join(options.cwd, "storage"), template);
     await mkdir(runtime.storage, { recursive: true });
     const signal = AbortSignal.timeout(300000);
     const tools = await runtime.resolveNode(true, signal);

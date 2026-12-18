@@ -218,7 +218,7 @@ function fakeVscode(desktop) {
           await fs.unlink(uri.path);
         }),
       },
-      onDidChangeWorkspaceFolders: () => disposable,
+      onDidChangeWorkspaceFolders: (listener) => state.workspaceFolders(listener),
       onDidSaveTextDocument: () => disposable,
       createFileSystemWatcher(pattern) {
         const watcher = {
@@ -371,6 +371,7 @@ function fakeVscode(desktop) {
       closeTerminal: [],
       watchers: [],
       windowState: emitter(),
+      workspaceFolders: emitter(),
       configurationListeners: [],
       progress: [],
       clipboard: "",

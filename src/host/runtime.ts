@@ -33,26 +33,23 @@ async function hasRuntime(root: string) {
  * when the locked packages change.
  */
 export class Runtime {
-  /** Reads the pins the extension ships in `template`. */
-  static load(storage: string, template: string) {
-    const { dependencies }: { dependencies: Record<string, string> } = JSON.parse(
-      readFileSync(join(template, "package.json"), "utf8"),
-    );
-    const lock = readFileSync(join(template, "package-lock.json"), "utf8");
-    const label = `pi-ahp ${dependencies[AHP_PACKAGE]} / Pi ${dependencies[PI_PACKAGE]}`;
-    return new Runtime(storage, template, label, join(storage, `runtime-${sha256(lock).slice(0, 16)}`));
-  }
-
   readonly managedNode: ManagedNode | undefined;
+  private pins?: { label: string; directory: string };
 
-  private constructor(
+  constructor(
     readonly storage: string,
     private readonly template: string,
-    /** The pinned versions, such as "pi-ahp 0.7.0 / Pi 1.10.0". */
-    readonly label: string,
-    readonly directory: string,
   ) {
     this.managedNode = ManagedNode.forHost(storage);
+  }
+
+  /** The pinned versions, such as "pi-ahp 0.7.0 / Pi 1.10.0". */
+  get label() {
+    return this.pinned.label;
+  }
+
+  get directory() {
+    return this.pinned.directory;
   }
 
   get hostCli() {
@@ -65,6 +62,21 @@ export class Runtime {
 
   get managedProfile() {
     return join(this.storage, "profile");
+  }
+
+  /** Read on first use, so a broken install fails Pi's commands rather than the extension's activation. */
+  private get pinned() {
+    if (!this.pins) {
+      const { dependencies }: { dependencies: Record<string, string> } = JSON.parse(
+        readFileSync(join(this.template, "package.json"), "utf8"),
+      );
+      const lock = readFileSync(join(this.template, "package-lock.json"), "utf8");
+      this.pins = {
+        label: `pi-ahp ${dependencies[AHP_PACKAGE]} / Pi ${dependencies[PI_PACKAGE]}`,
+        directory: join(this.storage, `runtime-${sha256(lock).slice(0, 16)}`),
+      };
+    }
+    return this.pins;
   }
 
   /** Discovery never downloads anything, including during an automatic restart or for a Pi terminal. */

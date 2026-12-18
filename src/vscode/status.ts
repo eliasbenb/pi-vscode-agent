@@ -18,8 +18,9 @@ interface RunningStatus {
 }
 
 export interface WindowState {
+  trusted: boolean;
+  hasFolders: boolean;
   enabled: boolean;
-  offerSetup: boolean;
   api: ApiState;
   restartPending: boolean;
   starting: boolean;
@@ -68,6 +69,8 @@ export function describeStatus(state: WindowState): StatusSummary {
       warning: true,
       badge: "warning",
     };
+  if (!state.trusted) return { label: "Not trusted", detail: "Trust the workspace before running Pi." };
+  if (!state.hasFolders) return { label: "No folder", detail: "Open a project folder to set up Pi." };
   if (state.api === "disabled" && state.enabled)
     return {
       label: "API not enabled",
@@ -129,9 +132,6 @@ export class PiStatus implements vscode.Disposable {
     const { host } = state;
     this.setContext("piAgent.connected", Boolean(host));
     this.setContext("piAgent.enabled", state.enabled || Boolean(host));
-    if (!host && !state.starting && !state.restartPending && !state.enabled && !state.offerSetup)
-      return this.item.hide();
-
     const summary = describeStatus(state);
     this.item.name = "Pi";
     this.item.text = summary.badge ? `$(pi-logo) $(${summary.badge})` : "$(pi-logo)";

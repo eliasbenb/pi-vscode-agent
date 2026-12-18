@@ -64,9 +64,7 @@ export class PiDashboard implements vscode.Disposable {
 
   private snapshot() {
     const state = this.windowState();
-    const { host } = state;
-    const trusted = vscode.workspace.isTrusted;
-    const hasFolders = Boolean(vscode.workspace.workspaceFolders?.length);
+    const { host, trusted, hasFolders } = state;
     const config = vscode.workspace.getConfiguration();
     const autoStart = config.inspect<boolean>(AUTO_START_SETTING);
     const profile = configuredProfile(config);
@@ -91,11 +89,7 @@ export class PiDashboard implements vscode.Disposable {
       environment: environmentLabel(),
       label: summary.label,
       warning: summary.warning ?? false,
-      detail: !trusted
-        ? "Trust the workspace before running Pi."
-        : !hasFolders && !host
-          ? "Open a project folder to set up Pi."
-          : summary.detail,
+      detail: summary.detail,
       details: host ? hostDetails(host) : [],
       agentsWarning: host?.staleAgentsLink ? STALE_AGENTS_LINK : undefined,
       primary: primary && { action: primary, label: primary === "restartHost" ? "Start Host" : actionLabel(primary) },
