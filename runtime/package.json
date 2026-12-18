@@ -1,8 +1,8 @@
 {
   "private": true,
   "dependencies": {
-    "@earendil-works/pi-coding-agent": "1.8.0",
-    "pi-ahp": "0.6.5"
+    "@earendil-works/pi-coding-agent": "1.10.0",
+    "pi-ahp": "0.7.0"
   },
   "allowScripts": {
     "@parcel/watcher": true,

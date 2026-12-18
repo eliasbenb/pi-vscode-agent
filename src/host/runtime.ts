@@ -48,7 +48,7 @@ export class Runtime {
   private constructor(
     readonly storage: string,
     private readonly template: string,
-    /** The pinned versions, such as "pi-ahp 0.6.5 / Pi 1.8.0". */
+    /** The pinned versions, such as "pi-ahp 0.7.0 / Pi 1.10.0". */
     readonly label: string,
     readonly directory: string,
   ) {

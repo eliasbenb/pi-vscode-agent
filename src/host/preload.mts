@@ -6,8 +6,6 @@ import { isMainThread } from "node:worker_threads";
 import { HOST_PROCESS_ENV } from "#/common";
 import { remoteTransport, type Transport } from "#/host/remote-uris";
 
-export { chatUsage } from "#/host/usage";
-
 const remote = process.env.PI_VSCODE_REMOTE === "1";
 
 interface HostOptions {
@@ -52,8 +50,6 @@ function initializeHost() {
   const serve = new URL("../host/serve.js", cli).href;
   const models = new URL("../pi/models.js", cli).href;
   const sessionCatalogue = new URL("../pi/session-catalogue.js", cli).href;
-  const output = new URL("../pi/pi-output.js", cli).href;
-  const outputConsumers = new Set(["event-mapper.js", "history.js"].map((name) => new URL(name, output).href));
   const wire = JSON.stringify(import.meta.url);
   process.env[HOST_PROCESS_ENV] = String(process.pid);
 
@@ -77,11 +73,6 @@ export const createDefaultPiSessionStorage = (metadata) =>
 export * from ${JSON.stringify(models)};
 export const buildAgentInfo = (...args) => ({ ...original(...args), displayName: "Pi",
   description: "Delegate tasks to Pi with eliasbenb/pi-vscode-agent." });`;
-      } else if (specifier === "./pi-output.js" && context.parentURL && outputConsumers.has(context.parentURL)) {
-        source = `import { usageOf as original } from ${JSON.stringify(output)};
-import { chatUsage } from ${wire};
-export * from ${JSON.stringify(output)};
-export const usageOf = (message) => chatUsage(original(message), message);`;
       } else return nextResolve(specifier, context);
       return { url: `data:text/javascript,${encodeURIComponent(source)}`, shortCircuit: true };
     },
