@@ -1,5 +1,14 @@
 # Changelog
 
+## [2.1.0](https://github.com/eliasbenb/pi-vscode-agent/compare/v2.0.0...v2.1.0) (2026-12-18)
+
+
+### Features
+
+* **dashboard:** display the pi executable and profile paths in the dashboard ([493fc42](https://github.com/eliasbenb/pi-vscode-agent/commit/493fc42f4f5ad79eaaab394589280984d36bd6d9))
+* **runtime:** update to pi-ahp 0.8.0 ([2bc11f4](https://github.com/eliasbenb/pi-vscode-agent/commit/2bc11f4e6ecaba2eaf3ec05d8948001d346af54c))
+* **session:** add 'delete all sessions'  option ([8e9672b](https://github.com/eliasbenb/pi-vscode-agent/commit/8e9672bf28babd1d00d23716721f335f959753b6))
+
 ## [2.0.0](https://github.com/eliasbenb/pi-vscode-agent/compare/v1.1.0...v2.0.0) (2026-12-18)
 
 
