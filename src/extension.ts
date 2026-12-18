@@ -1,5 +1,5 @@
 import * as vscode from "vscode";
-import { COMMANDS, commandId, mentionedCommands, type Command } from "#/commands";
+import { COMMANDS, commandId, type Command } from "#/commands";
 import { LOOPBACK, PiError, sha256 } from "#/common";
 import { HostLifecycle } from "#/host/lifecycle";
 import { Runtime } from "#/host/runtime";
@@ -12,6 +12,7 @@ import { pickAndDeleteSession } from "#/vscode/delete-session";
 import { FORWARDING_SETTING, type EditorEndpoint } from "#/vscode/forwarding";
 import { askPort, checkForwarding, editorEndpoint, type Forwarding } from "#/vscode/ports";
 import { customProfile, PiProfile, PROFILE_SETTING } from "#/vscode/profile";
+import { redact, Reporter } from "#/vscode/reporter";
 import { RuntimeSetup } from "#/vscode/runtime-setup";
 import { PiStatus, type WindowState } from "#/vscode/status";
 import { openPiTerminal } from "#/vscode/terminal";
@@ -33,7 +34,6 @@ const GUIDE = "https://github.com/eliasbenb/pi-vscode-agent#get-started";
 const PREFERENCES = "pi.workspace";
 /** The workspace whose setup enabled the API. It finishes setting up once VS Code restarts. */
 const RESUME_SETUP = "pi.resumeSetup";
-const LOG_LINES = 200;
 
 type ConnectMode = "setup" | "restore" | "restart" | "update";
 
@@ -50,16 +50,12 @@ interface Connection {
   endpoint: EditorEndpoint;
 }
 
-/** Tokens and secrets are 43 base64url characters. */
-const redact = (text: string) => text.replace(/[A-Za-z0-9_-]{43}/g, "<redacted>");
-
 class PiExtension {
   private readonly runtime: Runtime;
   /** VS Code reads argv.json only when it starts, so this can't change while the extension runs. */
   private readonly api = apiState();
   private readonly lifetime = new AbortController();
-  private channel?: vscode.OutputChannel;
-  private readonly recentLog: string[] = [];
+  private readonly reporter = new Reporter(this.lifetime.signal);
   private readonly status = new PiStatus();
   private readonly dashboard: PiDashboard;
   private queue = Promise.resolve();
@@ -85,6 +81,7 @@ class PiExtension {
     const command = (id: Command, run: () => Promise<void>) =>
       vscode.commands.registerCommand(commandId(id), () => this.enqueue(run));
     this.context.subscriptions.push(
+      this.reporter,
       this.status,
       this.dashboard,
       vscode.commands.registerCommand(commandId("openDashboard"), () => this.dashboard.open()),
@@ -133,7 +130,7 @@ class PiExtension {
         await this.context.globalState.update(RESUME_SETUP, undefined);
         await this.connect("setup");
       });
-    } else if (this.saved.active && autoStart()) void this.enqueue(() => this.connect("restore"), false);
+    } else if (this.saved.active && autoStart()) void this.enqueue(() => this.connect("restore"), { quiet: true });
   }
 
   async deactivate() {
@@ -180,68 +177,20 @@ class PiExtension {
     };
   }
 
-  private enqueue(run: () => Promise<void>, notify = true) {
+  /** Runs `work` after the work before it. A failure of `quiet` work shows in the status bar instead of a toast. */
+  private enqueue(work: () => Promise<void>, { quiet = false } = {}) {
     this.queue = this.queue
       .then(async () => {
-        if (!this.lifetime.signal.aborted) await run();
+        if (!this.lifetime.signal.aborted) await work();
       })
       .catch((error: unknown) => {
-        const problem = this.report(error, notify);
-        if (!notify) this.hostProblem = problem;
+        const problem = this.reporter.report(error, { quiet });
+        if (quiet) this.hostProblem = problem;
       })
       .finally(() => {
         if (!this.lifetime.signal.aborted) this.render();
       });
     return this.queue;
-  }
-
-  private notice<T>(notice: Thenable<T>, actions: Record<string, () => unknown> = {}) {
-    void Promise.resolve(notice)
-      .then(async (choice) => {
-        if (typeof choice === "string" && !this.lifetime.signal.aborted) await actions[choice]?.();
-      })
-      .catch(() => {});
-  }
-
-  /** Shows `message` with a button for each Pi command it names, so "Run Pi: Restart Host" is one click. */
-  private commandNotice(
-    notice: (message: string, ...items: string[]) => Thenable<string | undefined>,
-    message: string,
-    extra: Command[] = [],
-  ) {
-    const commands = [...new Set([...mentionedCommands(message), ...extra])];
-    this.notice(
-      notice(message, ...commands.map((command) => COMMANDS[command])),
-      Object.fromEntries(
-        commands.map((command) => [COMMANDS[command], () => vscode.commands.executeCommand(commandId(command))]),
-      ),
-    );
-  }
-
-  private get output() {
-    if (!this.channel) {
-      this.channel = vscode.window.createOutputChannel("Pi");
-      this.context.subscriptions.push(this.channel);
-    }
-    return this.channel;
-  }
-
-  private log(line: string) {
-    this.output.appendLine(line);
-    this.recentLog.push(`${new Date().toISOString()} ${line}`);
-    if (this.recentLog.length > LOG_LINES) this.recentLog.splice(0, this.recentLog.length - LOG_LINES);
-  }
-
-  private report(error: unknown, notify = true) {
-    if (this.lifetime.signal.aborted) return;
-    const message =
-      error instanceof PiError ? error.message : "Something went wrong. Run Pi: Show Diagnostics for details.";
-    const problem = redact(message);
-    this.log(`Error: ${problem}`);
-    if (!(error instanceof PiError))
-      this.log(redact(error instanceof Error ? (error.stack ?? error.message) : String(error)));
-    if (notify) this.commandNotice(vscode.window.showErrorMessage, `Pi: ${problem}`, ["showDiagnostics"]);
-    return problem;
   }
 
   /** A running host keeps the profile it started with. Restarting could end turns in progress, so ask first. */
@@ -250,20 +199,20 @@ class PiExtension {
     try {
       next = customProfile();
     } catch (error) {
-      this.report(error);
+      this.reporter.report(error);
       return;
     }
     if (next !== connection.profile.custom && this.connection === connection && !this.dashboard.visible)
-      this.commandNotice(
-        vscode.window.showInformationMessage,
+      this.reporter.notify(
         "Pi keeps using its previous profile until the host restarts. Run Pi: Restart Host to apply it.",
       );
   }
 
-  private invalidate(scope: HostLifecycle, error: unknown, notify = true) {
+  /** Stops `scope`'s host because of `error`, which the status bar keeps showing. */
+  private invalidate(scope: HostLifecycle, error: unknown, { quiet = false } = {}) {
     if (this.scope !== scope || scope.signal.aborted) return;
-    this.hostProblem = this.report(error, notify);
-    void this.disconnect(scope).catch((failure: unknown) => this.report(failure, notify));
+    this.hostProblem = this.reporter.report(error, { quiet });
+    void this.disconnect(scope).catch((failure: unknown) => this.reporter.report(failure, { quiet }));
   }
 
   private async disconnect(scope = this.scope) {
@@ -344,7 +293,8 @@ class PiExtension {
           port,
           remote: Boolean(vscode.env.remoteName),
           signal,
-          onFailure: (error) => this.invalidate(scope, error, interactive || this.connection?.scope === scope),
+          onFailure: (error) =>
+            this.invalidate(scope, error, { quiet: !interactive && this.connection?.scope !== scope }),
         });
         scope.host = started;
         return started;
@@ -367,14 +317,14 @@ class PiExtension {
       };
       await this.publish(connection, port);
       if (scope.signal.aborted) return;
-      profile.watch(scope.signal, (error) => this.report(error, false));
+      profile.watch(scope.signal, (error) => this.reporter.report(error, { quiet: true }));
       this.connecting = false;
       this.render();
-      this.log(
+      this.reporter.log(
         `Pi started in ${environmentLabel()} for ${identity.uri}: ${workspace.cwd}\nListener: ${LOOPBACK}:${host.port}; editor: ${endpoint.address} (${endpoint.method}); ${host.health.modelCount} model(s).`,
       );
       if (host.health.modelCount === 0)
-        this.log("Pi has no models. Run /login in Pi: Open Terminal to add a provider.");
+        this.reporter.log("Pi has no models. Run /login in Pi: Open Terminal to add a provider.");
       this.logStaleAgentsLink(connection);
     } catch (error) {
       if (!scope.signal.aborted) throw error;
@@ -406,10 +356,7 @@ class PiExtension {
       void this.enqueue(async () => {
         await profile.sync(this.lifetime.signal);
         if (this.connection && (await profile.signIns()) !== signIns)
-          this.commandNotice(
-            vscode.window.showInformationMessage,
-            "Your Pi sign-ins changed. Run Pi: Restart Host so Chat loads them.",
-          );
+          this.reporter.notify("Your Pi sign-ins changed. Run Pi: Restart Host so Chat loads them.");
       });
     this.context.subscriptions.push(
       openPiTerminal({ node, cli: this.runtime.piCli, profile: profile.directory, workspace }, closed),
@@ -481,7 +428,9 @@ class PiExtension {
 
   private logStaleAgentsLink(connection: Connection) {
     if (this.hasStaleAgentsLink(connection))
-      this.log("Pi's address or token changed. Remove the old entry in Agents, then run Pi: Set Up Agents Window.");
+      this.reporter.log(
+        "Pi's address or token changed. Remove the old entry in Agents, then run Pi: Set Up Agents Window.",
+      );
   }
 
   /** The running host, for commands that talk to it. They call `assertCurrent` between steps. */
@@ -579,8 +528,8 @@ class PiExtension {
 
   private async diagnostics() {
     const report = await this.buildReport();
-    this.log(report.summary);
-    this.output.show(true);
+    this.reporter.log(report.summary);
+    this.reporter.show();
     const copy = "Copy Report for Bug Report";
     const choice = await vscode.window.showInformationMessage(
       "Pi's diagnostics are in the Pi output. Tokens are left out of the copied report.",
@@ -632,7 +581,7 @@ class PiExtension {
       `Remote: ${vscode.env.remoteName ?? "none"}`,
     ].join("\n");
     const token = connection?.host.token;
-    const full = `# Pi diagnostics\n\n${state}\n\n${summary}\n\n## Recent log\n\n${this.recentLog.join("\n")}\n`;
+    const full = `# Pi diagnostics\n\n${state}\n\n${summary}\n\n## Recent log\n\n${this.reporter.recent}\n`;
     return { summary, full: redact(token ? full.replaceAll(token, "<redacted>") : full) };
   }
 
@@ -665,7 +614,7 @@ class PiExtension {
         await assertRuntimeIdle(this.runtime);
         await this.runtime.uninstall();
       });
-    this.log("Pi disconnected in this window.");
+    this.reporter.log("Pi disconnected in this window.");
   }
 }
 
