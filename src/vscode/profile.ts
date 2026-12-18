@@ -180,16 +180,20 @@ export class PiProfile {
 
   /**
    * Keeps the managed profile in sync until `signal` aborts: when either side changes, when auth.json changes,
-   * and when the window regains focus in case another window changed the desktop.
+   * and when the window regains focus in case another window changed the desktop. Calls `onSynced` after each
+   * sync, with the error if it failed.
    */
-  watch(signal: AbortSignal, onError: (error: unknown) => void) {
+  watch(signal: AbortSignal, onSynced: (error?: unknown) => void) {
     const root = this.desktop;
     if (!root) return;
-    const sync = settled(signal, () =>
-      this.sync(signal).catch((error: unknown) => {
-        if (!signal.aborted) onError(error);
-      }),
-    );
+    const sync = settled(signal, async () => {
+      try {
+        await this.sync(signal);
+        if (!signal.aborted) onSynced();
+      } catch (error) {
+        if (!signal.aborted) onSynced(error);
+      }
+    });
     const host = vscode.Uri.file(this.directory);
     // The host's copy also holds the packages Pi installs, so watch only what syncs rather than the whole folder.
     const watchers = [

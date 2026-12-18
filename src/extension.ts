@@ -12,7 +12,7 @@ import { pickAndDeleteSession } from "#/vscode/delete-session";
 import { FORWARDING_SETTING, type EditorEndpoint } from "#/vscode/forwarding";
 import { askPort, checkForwarding, editorEndpoint, type Forwarding } from "#/vscode/ports";
 import { customProfile, PiProfile, PROFILE_SETTING } from "#/vscode/profile";
-import { redact, Reporter } from "#/vscode/reporter";
+import { describeError, redact, Reporter } from "#/vscode/reporter";
 import { RuntimeSetup } from "#/vscode/runtime-setup";
 import { PiStatus, type WindowState } from "#/vscode/status";
 import { openPiTerminal } from "#/vscode/terminal";
@@ -64,6 +64,8 @@ class PiExtension {
   private connection?: Connection;
   private connecting = false;
   private hostProblem?: string;
+  /** Why the running host's profile stopped syncing, while it keeps failing. */
+  private syncProblem?: string;
   /** argv.json lists Pi now, but VS Code hasn't restarted to read it. */
   private restartPending = false;
 
@@ -173,6 +175,7 @@ class PiExtension {
         endpoint: `${connection.endpoint.address} (${connection.endpoint.method})`,
         runtime: this.runtime.label,
         staleAgentsLink: this.hasStaleAgentsLink(connection),
+        syncProblem: this.syncProblem,
       },
     };
   }
@@ -206,6 +209,15 @@ class PiExtension {
       this.reporter.notify(
         "Pi keeps using its previous profile until the host restarts. Run Pi: Restart Host to apply it.",
       );
+  }
+
+  /** Logs a sync problem once, and shows it in the status bar until a sync succeeds. */
+  private onProfileSynced(error?: unknown) {
+    const problem = error === undefined ? undefined : describeError(error);
+    if (problem === this.syncProblem) return;
+    if (problem) this.reporter.report(error, { quiet: true });
+    this.syncProblem = problem;
+    this.render();
   }
 
   /** Stops `scope`'s host because of `error`, which the status bar keeps showing. */
@@ -281,6 +293,7 @@ class PiExtension {
     this.scope = scope;
     this.connecting = true;
     this.hostProblem = undefined;
+    this.syncProblem = undefined;
     this.render();
     try {
       const host = await scope.run(async (signal) => {
@@ -317,7 +330,7 @@ class PiExtension {
       };
       await this.publish(connection, port);
       if (scope.signal.aborted) return;
-      profile.watch(scope.signal, (error) => this.reporter.report(error, { quiet: true }));
+      profile.watch(scope.signal, (error) => this.onProfileSynced(error));
       this.connecting = false;
       this.render();
       this.reporter.log(

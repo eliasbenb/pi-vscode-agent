@@ -364,6 +364,29 @@ test("while Pi runs, changes on either side of the managed profile reach the oth
   assert(state.watchers.every(({ disposed }) => disposed));
 });
 
+test("a profile that stops syncing while Pi runs shows in the status bar until it syncs again", async () => {
+  vscode.workspace.workspaceFolders = [await folder("sync-problem")];
+  extension.activate(context({ machine: "sync-problem" }));
+  await run("setUp");
+  const copy = path.join(root, "sync-problem", "profile");
+  await write(MANAGED, "AGENTS.md", "Desktop instructions.");
+  await write(copy, "agents.md", "Host instructions.");
+  state.windowState.emit({ focused: true });
+  await until(() => /can't sync/.test(status.tooltip));
+  assert.match(status.tooltip, /'AGENTS\.md' and 'agents\.md' conflict/);
+  assert.equal(status.text, "$(pi-logo) $(warning)");
+  await run("openDashboard");
+  const panel = state.panels.at(-1);
+  panel.receive({ type: "ready" });
+  assert.equal(panel.messages.at(-1).label, "Not syncing");
+
+  await fs.rm(path.join(copy, "agents.md"));
+  state.windowState.emit({ focused: true });
+  await until(() => status.text === "$(pi-logo)");
+  assert.equal(panel.messages.at(-1).label, "Running");
+  assert.deepEqual(state.errors, [], "a problem with a background sync doesn't interrupt with a toast");
+});
+
 test("sign-ins version 1 kept in VS Code's secret storage move into the managed profile once", async () => {
   vscode.workspace.workspaceFolders = [await folder("legacy-sign-ins")];
   const window = context({ machine: "legacy-sign-ins" });

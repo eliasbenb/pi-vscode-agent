@@ -15,6 +15,8 @@ interface RunningStatus {
   /** pi-ahp's and Pi's versions. */
   runtime: string;
   staleAgentsLink: boolean;
+  /** Why the managed profile's last sync failed, while it keeps failing. */
+  syncProblem?: string;
 }
 
 export interface WindowState {
@@ -39,6 +41,13 @@ interface StatusSummary {
 
 /** Shared by the status bar and dashboard. */
 export function describeStatus(state: WindowState): StatusSummary {
+  if (state.host?.syncProblem)
+    return {
+      label: "Not syncing",
+      detail: `Pi is running, but its profile can't sync with your desktop. ${state.host.syncProblem}`,
+      warning: true,
+      badge: "warning",
+    };
   if (state.host)
     return state.host.models
       ? {
