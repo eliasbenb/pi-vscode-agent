@@ -22,6 +22,12 @@ async function versionAt(root: string, name: string) {
   return isRecord(manifest) && typeof manifest.version === "string" ? manifest.version : undefined;
 }
 
+function npmError(output: string) {
+  const lines = output.trim().split(/\r?\n/);
+  const errors = lines.filter((line) => line.startsWith("npm error"));
+  return (errors.length ? errors : lines).slice(0, 20).join("\n");
+}
+
 async function hasRuntime(root: string) {
   const clis = await Promise.all([accessible(join(root, HOST_CLI)), accessible(join(root, PI_CLI))]);
   return clis.every(Boolean);
@@ -110,19 +116,24 @@ export class Runtime {
     try {
       for (const file of MANIFEST) await copyFile(join(this.template, file), join(staging, file));
       signal.throwIfAborted();
-      const spawned = spawn(node, [npm, "ci", "--prefix", staging, "--no-audit", "--no-fund", "--logs-max=0"], {
+      const spawned = spawn(node, [npm, "ci", "--no-audit", "--no-fund", "--logs-max=0", "--loglevel=error"], {
         cwd: staging,
         env: runtimeEnv(node),
-        stdio: "ignore",
+        stdio: ["ignore", "ignore", "pipe"],
         windowsHide: true,
         signal: AbortSignal.any([signal, AbortSignal.timeout(300000)]),
       });
+      let output = "";
+      spawned.stderr.setEncoding("utf8").on("data", (chunk: string) => {
+        if (output.length < 16384) output += chunk.slice(0, 16384 - output.length);
+      });
       const { code } = await closed(spawned);
       signal.throwIfAborted();
-      if (code !== 0 || !(await hasRuntime(staging)))
-        throw new PiError(
-          "npm couldn't install Pi. Check that npm can reach the registry and build node-pty, then try again.",
-        );
+      if (code !== 0)
+        throw new PiError("npm couldn't install Pi. Run Pi: Show Diagnostics for details.", {
+          cause: npmError(output) || (code === null ? "npm was interrupted." : `npm exited with code ${code}.`),
+        });
+      if (!(await hasRuntime(staging))) throw new PiError("npm finished without installing both Pi and pi-ahp.");
       signal.throwIfAborted();
       await beforeReplace?.();
       signal.throwIfAborted();

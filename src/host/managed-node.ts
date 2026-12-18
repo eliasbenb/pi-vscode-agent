@@ -7,7 +7,7 @@ import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { promisify } from "node:util";
 import { PiError } from "#/common";
-import { accessible, closed, NODE_BINARY, nodeVersion, type NodeTools } from "#/host/node";
+import { accessible, closed, NODE_BINARY, probeNode, type NodeTools } from "#/host/node";
 
 export const MANAGED_NODE_VERSION = "24.24.0";
 // Pinned from https://nodejs.org/dist/v24.24.0/SHASUMS256.txt, not fetched at install time.
@@ -111,9 +111,11 @@ export class ManagedNode {
 
   private async tools(directory: string, signal: AbortSignal): Promise<NodeTools | undefined> {
     const tools = nodePaths(directory);
-    if ((await accessible(tools.npm)) && (await nodeVersion(tools.node, directory, signal)) === MANAGED_NODE_VERSION) {
+    if (
+      (await accessible(tools.npm)) &&
+      (await probeNode(tools.node, directory, signal))?.version === MANAGED_NODE_VERSION
+    )
       return tools;
-    }
   }
 
   installed(signal: AbortSignal) {

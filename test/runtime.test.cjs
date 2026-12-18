@@ -1,6 +1,6 @@
 const assert = require("node:assert/strict");
 const { randomBytes, randomUUID } = require("node:crypto");
-const { mkdir, mkdtemp, readdir, readFile, rm, stat, realpath, writeFile } = require("node:fs/promises");
+const { mkdir, mkdtemp, readdir, readFile, rm, stat, realpath, symlink, writeFile } = require("node:fs/promises");
 const { createServer } = require("node:net");
 const os = require("node:os");
 const path = require("node:path");
@@ -183,6 +183,21 @@ test("a workspace runs one host at a time; a reloading window waits for the old 
   await runtime.withInstallation(options.signal, () => assertRuntimeIdle(runtime));
 });
 
+test("a failed install keeps npm's error in diagnostics and removes the staging directory", async (t) => {
+  const { cwd, signal } = await launch(t);
+  const runtime = new Runtime(cwd, template);
+  const npm = path.join(cwd, "npm.cjs");
+  await writeFile(
+    npm,
+    'console.error("npm warn deprecated\\nnpm error Missing: install-abc@ from lock file" + "\\nnpm error help".repeat(2000)); process.exitCode = 1;',
+  );
+  await assert.rejects(runtime.install({ node: process.execPath, npm }, signal), {
+    message: /Show Diagnostics/,
+    cause: /^npm error Missing: install-abc@ from lock file/,
+  });
+  assert.deepEqual(await readdir(cwd), ["npm.cjs"]);
+});
+
 test("the install is named after the shipped lockfile, and replaces earlier versions' installs", async (t) => {
   const { options, runtime, start } = await workspaceRuntime(t);
   assert.match(path.basename(runtime.directory), /^runtime-[a-f0-9]{16}$/);
@@ -333,8 +348,10 @@ test(
   { skip: !process.env.PI_RUNTIME_SMOKE, timeout: 360000 },
   async (t) => {
     const options = await launch(t);
-    const runtime = new Runtime(path.join(options.cwd, "storage"), template);
-    await mkdir(runtime.storage, { recursive: true });
+    const storage = path.join(options.cwd, "storage");
+    await mkdir(storage);
+    const runtime = new Runtime(path.join(options.cwd, "linked storage"), template);
+    await symlink(storage, runtime.storage, "junction");
     const signal = AbortSignal.timeout(300000);
     const tools = await runtime.resolveNode(true, signal);
     assert(tools, "The smoke test installs Pi with this machine's Node.js and npm.");

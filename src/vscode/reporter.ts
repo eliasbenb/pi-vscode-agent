@@ -48,13 +48,14 @@ export class Reporter implements vscode.Disposable {
       .catch(() => {});
   }
 
-  /** Logs `error`, and shows it unless `quiet`. Returns the message written for the person. */
+  /** Logs details and returns the user-facing message, showing it unless `quiet`. */
   report(error: unknown, { quiet = false } = {}) {
     if (this.signal.aborted) return;
     const problem = describeError(error);
     this.log(`Error: ${problem}`);
-    if (!(error instanceof PiError))
-      this.log(redact(error instanceof Error ? (error.stack ?? error.message) : String(error)));
+    const detail = error instanceof PiError ? error.cause : error;
+    if (detail instanceof Error) this.log(redact(detail.stack ?? detail.message));
+    else if (typeof detail === "string") this.log(redact(detail));
     if (!quiet) this.notify(`Pi: ${problem}`, { error: true, commands: ["showDiagnostics"] });
     return problem;
   }

@@ -24,23 +24,26 @@ function pathEntries() {
     .filter(isAbsolute);
 }
 
-export async function nodeVersion(node: string, cwd: string, signal: AbortSignal) {
+// A version manager's shim may select a different Node.js when npm changes directories.
+export async function probeNode(node: string, cwd: string, signal: AbortSignal) {
   signal.throwIfAborted();
   if (!(await accessible(node, constants.X_OK))) return;
-  const child = spawn(node, ["--version"], {
+  const child = spawn(node, ["-e", "process.stdout.write(`${process.version}\\n${process.execPath}`)"], {
     cwd,
     env: runtimeEnv(node),
     stdio: ["ignore", "pipe", "ignore"],
     windowsHide: true,
     signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]),
   });
-  let version = "";
-  child.stdout.on("data", (chunk: Buffer) => {
-    if (version.length < 128) version += chunk.toString();
+  let output = "";
+  child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+    if (output.length < 65536) output += chunk;
   });
   const { code } = await closed(child);
   signal.throwIfAborted();
-  if (code === 0) return /^v(\d+\.\d+\.\d+)$/.exec(version.trim())?.[1];
+  if (code !== 0 || output.length >= 65536) return;
+  const [, version, path] = /^v(\d+\.\d+\.\d+)\n(.+)$/.exec(output) ?? [];
+  if (version && path && isAbsolute(path)) return { version, path };
 }
 
 async function findNpm(node: string) {
@@ -68,9 +71,9 @@ export async function findSystemNode(
   signal: AbortSignal,
 ): Promise<NodeTools | undefined> {
   for (const dir of pathEntries()) {
-    const node = join(dir, NODE_BINARY);
-    const version = await nodeVersion(node, storage, signal);
-    if (!version || Number(version.split(".")[0]) < 24) continue;
+    const found = await probeNode(join(dir, NODE_BINARY), storage, signal);
+    if (!found || Number(found.version.split(".")[0]) < 24) continue;
+    const node = found.path;
     if (!withNpm) return { node };
     const npm = await findNpm(node);
     signal.throwIfAborted();

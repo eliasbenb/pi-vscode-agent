@@ -14,6 +14,18 @@ async function storage(t) {
 
 const supported = Boolean(ManagedNode.forHost(os.tmpdir()));
 
+/** A stand-in for Node.js `version` that answers the extension's probe with its own path. */
+const fakeNode = (version) => `#!/bin/sh\nprintf 'v${version}\\n%s' "$0"\n`;
+
+function onlyOnPath(t, ...dirs) {
+  const oldPath = process.env.PATH;
+  process.env.PATH = dirs.join(path.delimiter);
+  t.after(() => {
+    if (oldPath === undefined) delete process.env.PATH;
+    else process.env.PATH = oldPath;
+  });
+}
+
 test(
   "a bad Node archive is rejected before extraction and does not leave an install",
   { skip: !supported },
@@ -65,13 +77,8 @@ test(
     const version = AbortSignal.timeout(5000);
     const node = path.join(bin, "node");
     await mkdir(bin, { recursive: true });
-    await writeFile(node, "#!/bin/sh\nprintf 'v24.0.0\\n'\n", { mode: 0o700 });
-    const oldPath = process.env.PATH;
-    process.env.PATH = `.:${bin}`;
-    t.after(() => {
-      if (oldPath === undefined) delete process.env.PATH;
-      else process.env.PATH = oldPath;
-    });
+    await writeFile(node, fakeNode("24.0.0"), { mode: 0o700 });
+    onlyOnPath(t, ".", bin);
     assert.deepEqual(await runtime.resolveNode(false, version), { node });
     assert.equal(await runtime.resolveNode(true, version), undefined);
 
@@ -80,7 +87,7 @@ test(
     const privateNpm = path.join(managed.directory, "lib", "node_modules", "npm", "bin", "npm-cli.js");
     await mkdir(path.dirname(privateNode), { recursive: true });
     await mkdir(path.dirname(privateNpm), { recursive: true });
-    await writeFile(privateNode, `#!/bin/sh\nprintf 'v${MANAGED_NODE_VERSION}\\n'\n`, { mode: 0o700 });
+    await writeFile(privateNode, fakeNode(MANAGED_NODE_VERSION), { mode: 0o700 });
     await writeFile(privateNpm, "");
     const fetch = t.mock.method(globalThis, "fetch", async () => assert.fail("a cached runtime needs no download"));
     assert.deepEqual(await runtime.resolveNode(true, version), { node: privateNode, npm: privateNpm });
@@ -94,5 +101,25 @@ test(
     await mkdir(path.join(root, "profile"));
     await runtime.uninstall();
     assert.deepEqual((await readdir(root)).sort(), ["profile", "system"]);
+  },
+);
+
+test(
+  "a version manager's shim resolves to the Node.js it runs, with that Node.js's npm",
+  { skip: process.platform === "win32" },
+  async (t) => {
+    const root = await storage(t);
+    const real = path.join(root, "installs", "node", "26.0.0", "bin", "node");
+    const npm = path.join(root, "installs", "node", "26.0.0", "lib", "node_modules", "npm", "bin", "npm-cli.js");
+    const shims = path.join(root, "shims");
+    await mkdir(path.dirname(npm), { recursive: true });
+    await mkdir(path.dirname(real), { recursive: true });
+    await mkdir(shims);
+    await writeFile(real, fakeNode("26.0.0"), { mode: 0o700 });
+    await writeFile(npm, "");
+    await writeFile(path.join(shims, "node"), `#!/bin/sh\nexec ${JSON.stringify(real)} "$@"\n`, { mode: 0o700 });
+    onlyOnPath(t, shims);
+    const runtime = new Runtime(root);
+    assert.deepEqual(await runtime.resolveNode(true, AbortSignal.timeout(5000)), { node: real, npm });
   },
 );
