@@ -1,5 +1,33 @@
 # Changelog
 
+## [2.0.0](https://github.com/eliasbenb/pi-vscode-agent/compare/v1.1.0...v2.0.0) (2026-12-18)
+
+
+### ⚠ BREAKING CHANGES
+
+* **profile:** Pi: Sign In, Sign Out, and Import Profile are removed. Use /login and /logout in Pi: Open Terminal, or copy files into the profile folder. Existing sign-ins move into the managed profile's auth.json, which now syncs to every host as a plain file.
+
+### Features
+
+* **auth:** share managed credentials with Pi SDK workers ([03262d7](https://github.com/eliasbenb/pi-vscode-agent/commit/03262d76a08bcc111fb82664ee0c75cff42dfb70))
+* **profile:** sync the profile both ways and sign in from a Pi terminal ([ab628ad](https://github.com/eliasbenb/pi-vscode-agent/commit/ab628ad74030e06f81dded096e9d8b737819ebb1))
+* **runtime:** clean up old runtimes after installing a new one ([49cf216](https://github.com/eliasbenb/pi-vscode-agent/commit/49cf21620b52faba0eee6d10326a416091415602))
+* **runtime:** install pi-ahp and Pi from a shipped lockfile ([9e09e41](https://github.com/eliasbenb/pi-vscode-agent/commit/9e09e418e02599e496199936a51e6bad669c855e))
+* **runtime:** update to pi-ahp 0.7.0 and Pi 1.10.0 ([fcd4dcf](https://github.com/eliasbenb/pi-vscode-agent/commit/fcd4dcfcf0bc9953bc5711423ddc1e7d5e51de59))
+* **status:** show when the profile stops syncing ([e5029ee](https://github.com/eliasbenb/pi-vscode-agent/commit/e5029eee62e5016fc7b8ba5295acb55ad67ab580))
+
+
+### Bug Fixes
+
+* **host:** restrict preload initialization to the main thread ([d5eb358](https://github.com/eliasbenb/pi-vscode-agent/commit/d5eb358a627231fc3e0839305d191708e13d24b7))
+* **runtime:** handle Node.js shims and symlinked storage during Pi installation ([a97aaba](https://github.com/eliasbenb/pi-vscode-agent/commit/a97aaba18fa31679a38a49db822d09a82fbc24cf))
+* **status:** keep the Pi icon in the status bar in every state ([0b10ecd](https://github.com/eliasbenb/pi-vscode-agent/commit/0b10ecd056dcbc675f325ac6fd11ea365fccf3d0))
+
+
+### Performance Improvements
+
+* defer establish WebSocket connections until requested ([6d40abf](https://github.com/eliasbenb/pi-vscode-agent/commit/6d40abf139bc25f6a987ad3f7b302d22445d7e73))
+
 ## [1.1.0](https://github.com/eliasbenb/pi-vscode-agent/compare/v1.0.0...v1.1.0) (2026-12-11)
 
 
