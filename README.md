@@ -34,10 +34,10 @@ Each VS Code workspace gets its own Pi host and chat history, and only that work
 | Checkpoint restore                  |   🟡    | Rewinds the conversation but not file edits.                                                                        |
 | Context usage                       |   ✅    |                                                                                                                     |
 | Automatic compaction                |   ✅    |                                                                                                                     |
-| Manual `/compact`                   |   ❌    |                                                                                                                     |
+| Manual `/compact`                   |   ✅    | Add optional instructions after `/compact` to guide the summary.                                                    |
 | Pi instructions                     |   ✅    | Supports `AGENTS.md`, `SYSTEM.md`, and `APPEND_SYSTEM.md`.                                                          |
 | VS Code instructions                |   ❌    | Native Instructions picker and `.instructions.md` integration are unavailable.                                      |
-| Skills, prompts, and slash commands |   🟡    | Pi skills (`/skill:name`) and prompt templates (`/name`) work when typed, but aren't listed in native autocomplete. |
+| Skills, prompts, and slash commands |   🟡    | Type `/skill:name` for skills or `/name` for prompt templates and extension commands. Commands can't show dialogs.  |
 | Custom agent selection              |   ❌    | Pi subagents aren't exposed as selectable native Chat agents.                                                       |
 | `@` file references                 |   ✅    |                                                                                                                     |
 | File attachments                    |   ✅    |                                                                                                                     |

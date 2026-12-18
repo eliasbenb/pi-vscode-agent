@@ -29,10 +29,8 @@ export async function startHost(options: LaunchOptions) {
     await mkdir(directory, { recursive: true, mode: 0o700 });
   // pi-ahp reads the token from here, which keeps it out of the command line. It rejects port 0 in this file,
   // so `--port` carries the real one.
-  await writeFileAtomic(
-    join(stateDirectory, "settings.json"),
-    JSON.stringify({ host: LOOPBACK, port: port || 1, token }),
-  );
+  const settingsPath = join(stateDirectory, "settings.json");
+  await writeFileAtomic(settingsPath, JSON.stringify({ host: LOOPBACK, port: port || 1, token }));
   signal.throwIfAborted();
   const child = spawn(
     node,
@@ -73,7 +71,7 @@ export async function startHost(options: LaunchOptions) {
       }
     })());
   try {
-    const bound = await waitForListener(child, exit, port, token, starting);
+    const bound = await waitForListener(child, exit, port, settingsPath, starting);
     const health = await probe({ port: bound, token, signal });
     return { exit, stop, health, port: bound };
   } catch (error) {
@@ -86,18 +84,20 @@ async function waitForListener(
   child: ChildProcess,
   exit: Promise<Exit>,
   port: number,
-  token: string,
+  settingsPath: string,
   signal: AbortSignal,
 ) {
-  const stderr = child.stderr!;
+  const stderr = child.stderr!.setEncoding("utf8");
   let tail = "";
   let collision = false;
-  const marker = new RegExp(`pi-ahp listening on ws://127\\.0\\.0\\.1:(\\d{1,5})\\?token=${token}\\r?\\n`);
+  const marker = /^pi-ahp listening on ws:\/\/127\.0\.0\.1:(\d{1,5})\?token=<token in (.+)>\r?\n/m;
   const ready = Promise.withResolvers<number>();
-  const onData = (part: Buffer) => {
-    tail = (tail + part.toString()).slice(-4096);
+  const onData = (part: string) => {
+    tail = (tail + part).slice(-4096);
     collision ||= tail.includes("EADDRINUSE");
-    const bound = Number(marker.exec(tail)?.[1]);
+    const match = marker.exec(tail);
+    if (match?.[2] !== settingsPath) return;
+    const bound = Number(match[1]);
     if (validPort(bound) && (!port || bound === port)) ready.resolve(bound);
   };
   const failed = Promise.withResolvers<never>();
@@ -123,7 +123,6 @@ async function waitForListener(
     ]);
   } finally {
     stderr.off("data", onData);
-    // Keep draining, but don't keep or log Pi's output: it contains the token.
     stderr.resume();
     signal.removeEventListener("abort", cancel);
     timeout.removeEventListener("abort", slow);

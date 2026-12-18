@@ -2,7 +2,7 @@
   "private": true,
   "dependencies": {
     "@earendil-works/pi-coding-agent": "1.10.0",
-    "pi-ahp": "0.7.0"
+    "pi-ahp": "0.8.0"
   },
   "allowScripts": {
     "@parcel/watcher": true,

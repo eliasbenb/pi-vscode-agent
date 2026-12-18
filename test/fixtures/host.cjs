@@ -4,7 +4,8 @@ const path = require("node:path");
 const { pathToFileURL } = require("node:url");
 const { WebSocketServer } = require("ws");
 
-const { token, host, port } = JSON.parse(readFileSync(path.join(process.env.PI_AHP_DIR, "settings.json"), "utf8"));
+const settingsPath = path.join(process.env.PI_AHP_DIR, "settings.json");
+const { token, host, port } = JSON.parse(readFileSync(settingsPath, "utf8"));
 if (process.argv.some((arg) => arg.includes(token))) throw new Error("Token must not be in argv");
 if (port < 1 || port > 65535) throw new Error("The settings file must contain a valid port");
 const listenPort = Number(process.argv[process.argv.indexOf("--port") + 1]);
@@ -65,7 +66,7 @@ server.on("upgrade", (req, socket, head) => {
   });
 });
 server.listen(listenPort, host, () =>
-  process.stderr.write(`pi-ahp listening on ws://${host}:${server.address().port}?token=${token}\n`),
+  process.stderr.write(`pi-ahp listening on ws://${host}:${server.address().port}?token=<token in ${settingsPath}>\n`),
 );
 process.once("SIGTERM", () => {
   for (const client of ws.clients) client.terminate();
