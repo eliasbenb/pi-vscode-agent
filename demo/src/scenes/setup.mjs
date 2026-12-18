@@ -38,25 +38,32 @@ export async function chat({ page, human, caption, skip, reopen }) {
 }
 
 export async function pi({ page, human, caption, skip }) {
-  const picker = page.locator(".quick-input-widget");
-  caption("1. Run Pi: Sign In and choose your provider.");
-  await runCommand(page, "Pi: Sign In", () => human.pause(800));
-  await human.click(picker.getByText("Anthropic", { exact: true }).first());
-  caption("2. Choose a sign-in method. This demo uses a fake key.");
-  const useKey = picker.getByText("Use an API key", { exact: true });
-  await useKey.waitFor();
-  await human.pause(850);
-  await human.click(useKey);
   const terminal = page.locator(".terminal-wrapper");
-  await terminal
-    .getByText(/Enter Anthropic API key/)
-    .first()
-    .waitFor({ timeout: 30_000 });
+  const shown = (text) => terminal.getByText(text).first().waitFor({ timeout: 30_000 });
+  caption("1. Run Pi: Open Terminal.");
+  await runCommand(page, "Pi: Open Terminal", () => human.pause(800));
+  // Pi's input box stays at the bottom of the terminal once Pi is ready, while its startup hints scroll away.
+  await shown(/─{20}/);
+  await human.pause(900);
+  caption("2. Run /login and choose a sign-in method. This demo uses a fake key.");
+  await human.type("/login anthropic");
+  // Enter would only accept the highlighted provider suggestion, so close the suggestions first.
+  await human.press("Escape");
+  await human.press("Enter");
+  await shown("Sign in with an API key");
+  await human.pause(850);
+  await human.press("ArrowDown");
+  await human.press("Enter");
+  await shown(/Enter Anthropic API key/);
   await human.pause(1000);
-  caption("3. Finish sign-in and close the login terminal.");
   await page.keyboard.type("demo-not-a-real-key");
   await human.press("Enter");
-  await skip(() => page.getByText("Pi saved your sign-in for every workspace.", { exact: false }).first().waitFor());
+  await shown(/Credentials saved/);
+  caption("3. Exit Pi so Chat and your other hosts get the sign-in.");
+  await human.pause(850);
+  await human.type("/quit");
+  await human.press("Enter");
+  await skip(() => page.getByText("so Chat loads them", { exact: false }).first().waitFor());
   await human.pause(850);
   caption("4. Run Pi: Restart Host to load your models in Chat.");
   await runCommand(page, "Pi: Restart Host", () => human.pause(850));
