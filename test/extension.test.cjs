@@ -586,6 +586,20 @@ test("the status item opens one dashboard, with live status and the existing com
   assert.equal(state.panels.length, 2);
 });
 
+test("the dashboard shows the Pi executable and custom profile used by the terminal", async () => {
+  vscode.workspace.workspaceFolders = [await folder("dashboard-paths")];
+  const custom = (await folder("custom-profile")).uri.fsPath;
+  state.settings.set("piAgent.profileDirectory", custom);
+  extension.activate(context());
+  await run("setUp");
+  await run("openTerminal");
+  const panel = await openProfile();
+  const details = Object.fromEntries(panel.messages.at(-1).details);
+  assert.equal(details["Pi executable"], state.terminals[0].shellArgs[0]);
+  assert.equal(details["Profile in use"], "Custom profile");
+  assert.equal(details["Profile directory"], custom);
+});
+
 test("inline settings keep the running profile separate from a pending change", async (t) => {
   vscode.workspace.workspaceFolders = [await folder("settings")];
   const execute = t.mock.method(vscode.commands, "executeCommand");
@@ -617,11 +631,9 @@ test("inline settings keep the running profile separate from a pending change", 
   assert.equal(state.settings.get("piAgent.profileDirectory"), custom);
   assert(latest().profilePending);
   assert(latest().actions.includes("openTerminal"));
-  assert.deepEqual(
-    latest().details.find(([key]) => key === "Profile in use"),
-    ["Profile in use", "Managed profile"],
-    "the running host still uses the managed copy",
-  );
+  const details = Object.fromEntries(latest().details);
+  assert.equal(details["Profile in use"], "Managed profile");
+  assert.equal(details["Profile directory"], hosts[0].options.profile, "the running host still uses the managed copy");
   assert.deepEqual(state.messages, [], "restart guidance stays in the dashboard");
   await dashboardAction(panel, "openProfileFolder");
   const open = execute.mock.calls.find(({ arguments: [id] }) => id === "vscode.openFolder");

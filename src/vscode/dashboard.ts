@@ -100,7 +100,7 @@ export class PiDashboard implements vscode.Disposable {
       canEditProfile: trusted,
       profileFocus: this.profileFocus,
       profile,
-      profilePending: Boolean(host && host.profile !== custom),
+      profilePending: Boolean(host && host.customProfile !== custom),
       busy: this.busy,
       feedback: this.feedback,
     };

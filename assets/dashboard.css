@@ -146,7 +146,7 @@ dt {
 
 #host-details {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
   gap: var(--vscode-spacing-size80, 8px) var(--vscode-spacing-size160, 16px);
   border-block-start: 1px solid var(--dashboard-divider);
   padding-block: var(--vscode-spacing-size80, 8px);

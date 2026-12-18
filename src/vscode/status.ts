@@ -8,12 +8,13 @@ interface RunningStatus {
   name: string;
   cwd: string;
   models: number;
-  /** The custom profile the host runs on, if it isn't the managed profile. */
-  profile?: string;
+  customProfile?: string;
+  profileDirectory: string;
   listener: string;
   endpoint: string;
   /** pi-ahp's and Pi's versions. */
   runtime: string;
+  piCli: string;
   staleAgentsLink: boolean;
   /** Why the managed profile's last sync failed, while it keeps failing. */
   syncProblem?: string;
@@ -119,12 +120,14 @@ export const STALE_AGENTS_LINK =
 export function hostDetails(host: RunningStatus): [string, string][] {
   return [
     ["Workspace", host.name],
-    ["Folder", host.cwd],
     ["Models", String(host.models)],
-    ["Profile in use", host.profile ?? "Managed profile"],
+    ["Profile in use", host.customProfile ? "Custom profile" : "Managed profile"],
     ["Listener", host.listener],
     ["Chat endpoint", host.endpoint],
     ["Runtime", host.runtime],
+    ["Folder", host.cwd],
+    ["Pi executable", host.piCli],
+    ["Profile directory", host.profileDirectory],
   ];
 }
 
