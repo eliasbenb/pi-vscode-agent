@@ -863,6 +863,86 @@ test("a saved Agents link that no longer matches the host is flagged without a s
   assert.deepEqual([state.messages, state.progress], [[], []]);
 });
 
+const session = (title) => ({ title, resource: `ahp-session:/${title}`, provider: "pi" });
+
+async function sessionHistory(t, pages) {
+  vscode.workspace.workspaceFolders = [await folder("project")];
+  extension.activate(context());
+  await run("setUp");
+  const dispose = t.mock.fn(() => null);
+  t.mock.method(ahp, "request", async (_listener, { method, params }) => {
+    if (method === "listSessions") return pages[params.cursor ?? "first"];
+    assert.equal(method, "disposeSession");
+    return dispose(params.channel);
+  });
+  state.pick = async (items) => items.find(({ label }) => label === "Delete All Sessions");
+  return dispose;
+}
+
+test("Delete All Sessions includes earlier and unseen pages, counting each Pi session once", async (t) => {
+  const dispose = await sessionHistory(t, {
+    first: { items: [session("recent")], nextCursor: "older" },
+    older: { items: [session("middle")], nextCursor: "oldest" },
+    oldest: { items: [session("middle"), session("old"), { ...session("other"), provider: "other" }] },
+  });
+  const selections = ["Show older sessions\u2026", "Delete All Sessions"];
+  state.pick = async (items) => {
+    const next = selections.shift();
+    return items.find(({ label }) => label === next);
+  };
+
+  await run("deleteSession");
+
+  assert.deepEqual(state.errors, []);
+  const confirmation = state.messages.at(-2);
+  assert.equal(confirmation.options.modal, true);
+  assert.match(confirmation.text, /Delete all Pi sessions in "project"/);
+  assert.match(confirmation.options.detail, /3 conversations/);
+  assert.deepEqual(confirmation.actions, ["Delete All Sessions"]);
+  assert.deepEqual(
+    dispose.mock.calls.map((call) => call.arguments[0]),
+    ["ahp-session:/recent", "ahp-session:/middle", "ahp-session:/old"],
+  );
+  assert.equal(state.messages.at(-1).text, "3 Pi sessions deleted.");
+});
+
+test("canceling Delete All Sessions keeps every session, and a session with that title deletes only itself", async (t) => {
+  const titled = { ...session("one"), title: "Delete All Sessions" };
+  const dispose = await sessionHistory(t, { first: { items: [titled, session("two")] } });
+  const approve = state.answer;
+  state.answer = () => undefined;
+  state.pick = async (items) => items.findLast(({ label }) => label === "Delete All Sessions");
+  await run("deleteSession");
+  assert.deepEqual(state.messages.at(-1).actions, ["Delete All Sessions"]);
+  assert.equal(dispose.mock.callCount(), 0);
+
+  state.answer = approve;
+  state.pick = async (items) => items[0];
+  await run("deleteSession");
+  assert.deepEqual(state.errors, []);
+  assert.deepEqual(state.messages.at(-2).actions, ["Delete Session"]);
+  assert.equal(dispose.mock.callCount(), 1);
+  assert.deepEqual(dispose.mock.calls[0].arguments, [titled.resource]);
+});
+
+test("Delete All Sessions stops on an unconfirmed deletion and reports partial progress", async (t) => {
+  const dispose = await sessionHistory(t, { first: { items: [session("one"), session("two"), session("three")] } });
+  dispose.mock.mockImplementationOnce(() => ({}), 1);
+  await run("deleteSession");
+  assert.equal(dispose.mock.callCount(), 2);
+  assert.match(state.errors.at(-1), /confirmed 1 of 3 deletions/);
+});
+
+test("a repeated session cursor stops Delete All Sessions before confirmation or deletion", async (t) => {
+  const dispose = await sessionHistory(t, {
+    first: { items: [session("one")], nextCursor: "older" },
+    older: { items: [session("two")], nextCursor: "older" },
+  });
+  await run("deleteSession");
+  assert.match(state.errors.at(-1), /repeated a page/);
+  assert.equal(dispose.mock.callCount(), 0);
+});
+
 test("Disconnect stops Pi and forgets its token, but keeps the workspace's chats", async () => {
   vscode.workspace.workspaceFolders = [await folder("project")];
   const window = context({ workspace: "leaving" });

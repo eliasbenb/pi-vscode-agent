@@ -30,7 +30,7 @@ Each VS Code workspace gets its own Pi host and chat history, and only that work
 | Provider authentication             |   ✅    |                                                                                                                     |
 | Workspace chat isolation            |   ✅    |                                                                                                                     |
 | Conversation history                |   ✅    |                                                                                                                     |
-| Session deletion                    |   🟡    | Use `Pi: Delete Session`. Native Chat deletion is disabled due to potential session loss.                           |
+| Session deletion                    |   🟡    | Use `Pi: Delete Session` for one or all sessions. Native Chat deletion is disabled to prevent accidental data loss. |
 | Checkpoint restore                  |   🟡    | Rewinds the conversation but not file edits.                                                                        |
 | Context usage                       |   ✅    |                                                                                                                     |
 | Automatic compaction                |   ✅    |                                                                                                                     |
@@ -132,7 +132,7 @@ Click the Pi icon in the status bar, or run **Pi: Open Dashboard**, to see host 
 | **Pi: Restart Host**         | Apply sign-ins, profile changes, and new models.                       |
 | **Pi: Reinstall Runtime**    | Reinstall Pi's pinned runtime in this environment.                     |
 | **Pi: Configure Ports**      | Fix the listener port, or forward the port yourself on a remote.       |
-| **Pi: Delete Session**       | Delete a chat from this workspace.                                     |
+| **Pi: Delete Session**       | Delete one chat or choose **Delete All Sessions** for this workspace.  |
 | **Pi: Show Diagnostics**     | Show what Pi is running, where, and the last error details.            |
 | **Pi: Disconnect**           | Stop using Pi in this workspace, and optionally uninstall the runtime. |
 
